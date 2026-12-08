@@ -23,7 +23,7 @@
 | T09 | 四声縦入力・和音配置 | ✅ 縦入力、和音の綴り（副属・借用・短調の導音）、四声配置候補の決定性と声域、配置コマンド（`phase3.test.ts`） |
 | T10 | 連符・複付点・5連符の厳密な合計 | ✅ 3連・5連の作成/等分/解除、枠をまたぐ編集の拒否、移動・貼付、`time-modification`/`tuplet` 出力（`phase3.test.ts`・music21） |
 | T11 | 範囲コピー・移動 | ✅ `phase2.test.ts`（ID保持の移動、新IDのコピー、タイ・歌詞の再マップ、範囲外関係の切断、衝突の確認） |
-| T12 | 歌詞 | ⏳ Phase 4 |
+| T12 | 日本語・英語・複数番・メリスマ | ✅ `lyrics.test.ts`（分割規則、休符・タイ継続音を飛ばす、extend start/continue/stop、音節区分の付け直し、番の独立、上書き確認、テキスト往復、セッションの前進と Undo）・ブラウザ確認 |
 | T13 | ピアノ重音と独立voice | 🔶 重音・2譜表・backup の XML 出力は ✅（music21 照合）。入力 UI と独立voiceは Phase 4 |
 | T14 | 拍子変更 | ✅ 実時刻の保持、小節線をまたぐ音の確認、連符がまたぐ場合の拒否（`phase3.test.ts`・ブラウザ確認） |
 | T15 | JSON 往復・Undo/Redo | ✅ `session.test.ts` / `commands.test.ts` |

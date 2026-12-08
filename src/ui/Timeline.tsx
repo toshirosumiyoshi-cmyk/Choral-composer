@@ -5,6 +5,7 @@ import { add, floorTo, gt, lt, rat, roundTo, sub, toNumber, type Rational } from
 import { formatPitch, STEP_HUES, type Pitch } from '../domain/pitch';
 import type { HarmonyWarning } from '../domain/harmonyCheck';
 import { tupletEnd } from '../domain/tuplets';
+import { lyricCells } from '../domain/lyrics';
 import { formatWritten, rationalToWritten, writtenToRational } from '../domain/durations';
 import { keyNameJa } from '../domain/keys';
 import type { Id, MusicEvent, Project } from '../domain/types';
@@ -260,7 +261,7 @@ export function Timeline(props: Props) {
     cur.messages.push(w.message);
     warnTimes.set(k, cur);
   }
-  const lyricOf = new Map(project.lyrics.filter((l) => l.verse === 1).map((l) => [l.noteId, l.text]));
+  const lyricOf = lyricCells(project, editor.lyricVerse);
   const single = editor.selection.length === 1 ? project.events[editor.selection[0]!] : undefined;
 
   // ドラッグのプレビュー（ゴースト）
@@ -389,7 +390,15 @@ export function Timeline(props: Props) {
                       >
                         <span className="tl-block-name">{e.kind === 'note' ? formatPitch(e.pitch) : '休'}</span>
                         {isSel ? <span className="tl-block-dur">{durationLabel(e.duration)}</span> : null}
-                        {lyricOf.has(e.id) ? <span className="tl-block-lyric">{lyricOf.get(e.id)}</span> : null}
+                        {(() => {
+                          const c = lyricOf.get(e.id);
+                          if (!c) return editor.mode === 'lyric' && e.kind === 'note' ? <span className="tl-block-lyric is-empty">·</span> : null;
+                          return c.extend ? (
+                            <span className="tl-block-lyric is-extend" aria-label="メリスマ" />
+                          ) : (
+                            <span className="tl-block-lyric">{c.text}{c.hyphen ? ' -' : ''}</span>
+                          );
+                        })()}
                         {tieFrom.has(e.id) ? <span className="tl-tie" aria-label="タイ">‿</span> : null}
                         {showHandles ? (
                           <>

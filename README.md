@@ -31,7 +31,7 @@ MusicXML 4.0 の XSD は `tests/musicxml/schema/` にローカル固定（W3C �
 
 > 作業フォルダが OneDrive 配下にあるため、`node_modules` の同期で重くなる場合は OneDrive の同期対象から外すか、フォルダを移動してください。
 
-## 現在の状態（Phase 3）
+## 現在の状態（Phase 4 進行中）
 
 | 機能 | 状態 |
 |---|---|
@@ -52,7 +52,8 @@ MusicXML 4.0 の XSD は `tests/musicxml/schema/` にローカル固定（W3C �
 | **連符**（3連・任意 n:m、枠への入力・音の等分・解除）、**スラー**の付け外し、**拍子変更**（この小節から） | ✅ |
 | MusicXML 出力の追加：連符、アーティキュレーション・フェルマータ、強弱記号、和声ラベル | ✅ XSD・music21 で検証済み |
 | **テキスト記法 v1**：書き出し（正規形）と読み込み（エラー時は変更なし・Undo 可）、`~~` で小節またぎの1音 | ✅ |
-| 歌詞入力 UI・AI連携・divisi・ピアノ重音入力/独立voice/伴奏パターン | ⏳ Phase 4 |
+| **歌詞入力**（「歌詞」モード）：1音ずつ Enter で次の音へ／まとめて流し込み（割当数・余り・上書きを事前表示）、メリスマ `_`、歌詞なし `*`、英語の音節 `Glo- ry`、複数番、上書きの確認 | ✅ |
+| AI連携の歌詞JSON・divisi・ピアノ重音入力/独立voice/伴奏パターン | ⏳ Phase 4 |
 | 演奏記号・曲構造・五線譜プレビュー・PWA | ⏳ Phase 5 |
 
 ### タブレットでの操作
@@ -63,20 +64,21 @@ MusicXML 4.0 の XSD は `tests/musicxml/schema/` にローカル固定（W3C �
 - 各声部名の M / S でミュート・ソロ。
 - 「和音」モード：入力位置を決め、度数などを選んで「配置して進む」。和声行（小節番号の下）をタップするとラベルを直接書ける。
 - 「3連」：空欄なら枠を作って続けて音名を入力、音を選んでいればその音を3等分。
+- 「歌詞」モード：音をタップして文字を入れ Enter（次の音へ進む）。「はるの」のように続けて書けば1文字ずつ順に入る。`_` でメリスマ、`*` で飛ばす、`"かっ"` のように引用符で囲むと1音にまとめる。番は「番」で切替。
 
 ## 構成
 
 ```
 src/
   domain/    純粋TSの音楽モデル（DOM 非依存）：rational, pitch, keys(調・移動ド), durations, measures, types, project, validate,
-             tuplets, harmony(和音の綴り・ラベル), voicing(四声配置), harmonyCheck(和声警告)
-  commands/  編集コマンド（edit, range, tuplet, harmony）と Undo/Redo 履歴
+             tuplets, harmony(和音の綴り・ラベル), voicing(四声配置), harmonyCheck(和声警告), lyrics(歌唱単位の分割)
+  commands/  編集コマンド（edit, range, tuplet, harmony, lyrics）と Undo/Redo 履歴
   notation/  テキスト記法 v1 のパーサと正規形シリアライザ
   editor/    入力コントローラ（カーソル・選択・範囲・入力モード・移動ドの状態遷移）
   musicxml/  MusicXML 4.0 出力（決定的な変換器）
   storage/   JSON 形式と IndexedDB 自動保存
   playback/  再生スケジュール（純粋）と Web Audio プレーヤー、試聴
-  ui/        React コンポーネント（Timeline, PitchPanel, ChordPanel, TextDialog, App）
+  ui/        React コンポーネント（Timeline, PitchPanel, ChordPanel, LyricPanel, TextDialog, App）
 tests/       Vitest、fixtures/（朝の光：JSON とテキスト記法）、music21/（Python 検証）、musicxml/schema/（公式 XSD）
 docs/        仕様レビュー、データモデル、状態遷移、テスト計画
 ```

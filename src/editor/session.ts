@@ -23,6 +23,8 @@ import { copyRange, eventsInRange, moveEvents, pasteClip, resizeStart, type Clip
 import type { CommandResult } from '../commands/result';
 import { addSlur, removeSlursTouching, setMeterFrom } from '../commands/edit';
 import { placeChord, setHarmonyLabel } from '../commands/harmony';
+import { applyLyrics, planLyrics, removeLyrics, type LyricPlan } from '../commands/lyrics';
+import { singableNotes, splitLyrics, type LyricUnit } from '../domain/lyrics';
 import { defaultNormal, makeTuplet, removeTuplet, tupletInputDuration } from '../commands/tuplet';
 import { rationalToWritten, writtenToRational } from '../domain/durations';
 import { chordLabel, chordTones, DEFAULT_CHORD, leadingTonePc, type ChordTone } from '../domain/harmony';
@@ -43,7 +45,7 @@ import { add, eq, floorTo, gt, le, lt, max, mul, rat, sub, ZERO, type Rational }
 import { nearestPitch, type Alter, type Pitch, type Step } from '../domain/pitch';
 import type { ChordSpec, Id, KeySignature, Meter, MusicEvent, NoteEvent, Project, WrittenDuration } from '../domain/types';
 
-export type InputMode = 'melody' | 'satb' | 'chord';
+export type InputMode = 'melody' | 'satb' | 'chord' | 'lyric';
 
 export interface Cursor {
   readonly laneId: Id;
@@ -84,6 +86,8 @@ export interface EditorState {
   readonly chordCandidate: number;
   /** 和声の任意警告を表示する。 */
   readonly harmonyCheck: boolean;
+  /** 歌詞入力・表示の番（1始まり）。 */
+  readonly lyricVerse: number;
 }
 
 export interface Session {
@@ -123,8 +127,116 @@ export function createSession(project: Project): Session {
       chordAssign: ['auto', 'auto', 'auto'],
       chordCandidate: 0,
       harmonyCheck: false,
+      lyricVerse: 1,
     },
   };
+}
+
+// ---------------------------------------------------------------- Phase 4：歌詞
+
+/** 歌詞入力の対象音（選択の先頭の音符）。 */
+export function lyricTarget(s: Session): NoteEvent | null {
+  const p = project(s);
+  const e = s.editor.selection[0] ? p.events[s.editor.selection[0]] : undefined;
+  return e?.kind === 'note' ? e : null;
+}
+
+/** 歌詞の見通し（一括入力のプレビュー）。 */
+export function lyricPreview(s: Session, text: string): LyricPlan | string {
+  const note = lyricTarget(s);
+  if (!note) return '歌詞を始める音をタップしてください';
+  let units: LyricUnit[];
+  try {
+    units = splitLyrics(text);
+  } catch (e) {
+    return (e as Error).message;
+  }
+  return planLyrics(project(s), { laneId: note.laneId, verse: s.editor.lyricVerse, startNoteId: note.id }, units);
+}
+
+/**
+ * 選択した音から歌詞を流し込み、次の発音を選択する。
+ * 1音節なら個別入力、複数なら一括入力。空文字はその音の歌詞を外す。
+ */
+export function enterLyric(s: Session, text: string, force = false): ActionResult {
+  const note = lyricTarget(s);
+  if (!note) return { session: s, message: '歌詞を付ける音をタップしてください' };
+  const p = project(s);
+  const verse = s.editor.lyricVerse;
+  let units: LyricUnit[];
+  try {
+    units = splitLyrics(text);
+  } catch (e) {
+    return { session: s, message: (e as Error).message };
+  }
+  if (units.length === 0) {
+    const r = removeLyrics(p, [note.id], verse);
+    return r.ok ? applyCommand(s, r) : { session: s, message: r.error.message };
+  }
+  const r = applyLyrics(p, { laneId: note.laneId, verse, startNoteId: note.id }, units, { force });
+  if (!r.ok) return applyCommand(s, r);
+  const last = r.plan.placed[r.plan.placed.length - 1]!.noteId;
+  const nextId = r.plan.nextNoteId ?? last;
+  const out = applyCommand(s, r, { selection: [nextId], cursor: null, lastInputId: null });
+  const next = r.project.events[nextId];
+  const placed = r.plan.placed.length;
+  const msg = placed > 1 ? `${placed}音に歌詞を割り当てました` : '';
+  return {
+    ...out,
+    message: [msg, out.message].filter(Boolean).join(' / ') || (r.plan.nextNoteId ? '' : '最後の音まで入りました'),
+    ...(next?.kind === 'note' && r.plan.nextNoteId ? { sound: [next.pitch] } : {}),
+  };
+}
+
+/** 歌詞入力で前後の発音へ移る（休符・タイの継続音は飛ばす）。 */
+export function lyricStep(s: Session, dir: 1 | -1): ActionResult {
+  const p = project(s);
+  const cur = lyricTarget(s);
+  const laneId = cur?.laneId ?? s.editor.targetLaneId;
+  const notes = singableNotes(p, laneId);
+  if (notes.length === 0) return { session: s, message: 'この声部には音がありません' };
+  const i = cur ? notes.findIndex((n) => n.id === cur.id) : -1;
+  let n;
+  if (i >= 0) n = notes[Math.min(notes.length - 1, Math.max(0, i + dir))]!;
+  else if (cur && dir > 0) n = notes.find((x) => lt(cur.onset, x.onset)) ?? notes[notes.length - 1]!;
+  else if (cur) n = [...notes].reverse().find((x) => lt(x.onset, cur.onset)) ?? notes[0]!;
+  else n = notes[0]!;
+  return { session: withEditor(s, { selection: [n.id], cursor: null, lastInputId: null, targetLaneId: laneId }), sound: [n.pitch] };
+}
+
+/** 選択した音（範囲選択も可）の歌詞（今の番）を外す。 */
+export function clearLyrics(s: Session): ActionResult {
+  if (s.editor.selection.length === 0) return { session: s, message: '歌詞を外す音を選んでください' };
+  const r = removeLyrics(project(s), s.editor.selection, s.editor.lyricVerse);
+  return r.ok ? applyCommand(s, r) : { session: s, message: r.error.message };
+}
+
+/** 歌詞入力の声部を切り替え、今の時刻以降の最初の発音を選ぶ。 */
+export function setLyricLane(s: Session, laneId: Id): ActionResult {
+  const time = lyricTarget(s)?.onset ?? s.editor.cursor?.time ?? ZERO;
+  const t = withEditor(s, { selection: [], cursor: { laneId, time }, targetLaneId: laneId, lastInputId: null });
+  const out = selectFirstSingable(t);
+  return out === t ? { session: s, message: 'この声部には音がありません' } : { session: out };
+}
+
+export function setLyricVerse(s: Session, verse: number): ActionResult {
+  if (!Number.isInteger(verse) || verse < 1 || verse > 20) return { session: s };
+  return { session: withEditor(s, { lyricVerse: verse }), message: `${verse}番の歌詞を表示・入力します` };
+}
+
+/** 歌詞モードに入ったとき：選択がなければ入力位置以降の最初の発音を選ぶ。 */
+function selectFirstSingable(s: Session): Session {
+  if (lyricTarget(s)) return s;
+  const p = project(s);
+  const time = s.editor.cursor?.time ?? ZERO;
+  const lanes = [s.editor.cursor?.laneId ?? s.editor.targetLaneId, ...p.lanes.map((l) => l.id)];
+  for (const laneId of lanes) {
+    if (!p.lanes.find((l) => l.id === laneId)?.lyrics) continue;
+    const notes = singableNotes(p, laneId);
+    const n = notes.find((x) => !lt(x.onset, time)) ?? notes[notes.length - 1];
+    if (n) return withEditor(s, { selection: [n.id], cursor: null, lastInputId: null, targetLaneId: laneId });
+  }
+  return s;
 }
 
 // ---------------------------------------------------------------- Phase 3：連符・拍子・スラー・和音・テキスト
@@ -760,7 +872,12 @@ export function setGrid(s: Session, grid: Rational): ActionResult {
 export function setMode(s: Session, mode: InputMode): ActionResult {
   const lane = mode === 'satb' ? (s.editor.satbOrder[0] ?? s.editor.targetLaneId) : s.editor.targetLaneId;
   const cursor = s.editor.cursor ? { laneId: lane, time: s.editor.cursor.time } : s.editor.cursor;
-  return { session: withEditor(s, { mode, cursor, targetLaneId: lane }) };
+  const next = withEditor(s, { mode, cursor, targetLaneId: lane });
+  if (mode === 'lyric') {
+    const sel = selectFirstSingable(next);
+    return { session: sel, message: lyricTarget(sel) ? '歌詞を入力して Enter（確定して次の音へ）' : '先に音を入力してください' };
+  }
+  return { session: next };
 }
 export function setAudition(s: Session, on: boolean): ActionResult {
   return { session: withEditor(s, { audition: on }) };

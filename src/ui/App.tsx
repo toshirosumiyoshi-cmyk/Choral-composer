@@ -16,6 +16,7 @@ import { Timeline } from './Timeline';
 import { PitchPanel } from './PitchPanel';
 import { ChordPanel } from './ChordPanel';
 import { TextDialog } from './TextDialog';
+import { LyricPanel } from './LyricPanel';
 import { mapKey } from './keyboard';
 import { writtenToRational } from '../domain/durations';
 import type { Meter } from '../domain/types';
@@ -88,16 +89,18 @@ export function App() {
   const editor = session.editor;
 
   /** すべての操作はここを通す：確認→force 再実行、メッセージ、試聴。 */
-  const run = useCallback((action: Action) => {
-    let r = action(ref.current, false);
+  const run = useCallback((action: Action): boolean => {
+    const before = ref.current;
+    let r = action(before, false);
     if (r.confirm) {
-      if (!window.confirm(r.confirm)) return;
+      if (!window.confirm(r.confirm)) return false;
       r = action(ref.current, true);
     }
     ref.current = r.session;
     setSession(r.session);
     setMessage(r.message ?? '');
     if (r.sound && r.session.editor.audition) playPitches(r.sound);
+    return r.session.history !== before.history;
   }, []);
 
   // 起動時に自動保存から復元
@@ -180,6 +183,8 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       const a = mapKey(e);
       if (!a) return;
+      // 歌詞モードでは音名キーで音高を書き換えない
+      if (ref.current.editor.mode === 'lyric' && ['degree', 'derived', 'octave', 'rest'].includes(a.kind)) return;
       e.preventDefault();
       switch (a.kind) {
         case 'degree':
@@ -342,6 +347,7 @@ export function App() {
               ['melody', '旋律'],
               ['satb', '四声'],
               ['chord', '和音'],
+              ['lyric', '歌詞'],
             ] as const
           ).map(([m, label]) => (
             <button key={m} type="button" role="radio" aria-checked={editor.mode === m} className={`chip${editor.mode === m ? ' is-on' : ''}`} onClick={() => run((s) => S.setMode(s, m))}>
@@ -488,7 +494,21 @@ export function App() {
         />
       ) : null}
 
-      {editor.mode === 'chord' && chordPv ? (
+      {editor.mode === 'lyric' ? (
+        <LyricPanel
+          project={project}
+          lanes={project.lanes}
+          target={S.lyricTarget(session)}
+          verse={editor.lyricVerse}
+          preview={(t) => S.lyricPreview(ref.current, t)}
+          onEnter={(t) => run((s, f) => S.enterLyric(s, t, f))}
+          onStep={(d) => run((s) => S.lyricStep(s, d))}
+          onClear={() => run((s) => S.clearLyrics(s))}
+          onVerse={(v) => run((s) => S.setLyricVerse(s, v))}
+          onLane={(id) => run((s) => S.setLyricLane(s, id))}
+          measureOf={(n) => measureAt(computeMeasures(project), n.onset)?.number ?? 1}
+        />
+      ) : editor.mode === 'chord' && chordPv ? (
         <ChordPanel
           editor={editor}
           preview={chordPv}
