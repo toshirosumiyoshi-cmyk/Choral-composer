@@ -13,10 +13,12 @@ import type { EditorState } from '../editor/session';
 import { moveEvents, resizeStart, type Range } from '../commands/range';
 import { resizeEvent } from '../commands/edit';
 import { TAP_MOVE_THRESHOLD } from './useTap';
+import { MARK_GLYPHS, MARK_LABELS } from '../commands/symbols';
 
 export const LANE_HEIGHT = 60;
 const HEADER_HEIGHT = 40;
 const HARMONY_HEIGHT = 28;
+const DIR_HEIGHT = 24;
 const LABEL_WIDTH = 116;
 
 interface Props {
@@ -313,6 +315,18 @@ export function Timeline(props: Props) {
                   </span>
                 ) : null}
                 {m.rehearsal ? <span className="tl-rehearsal">{m.rehearsal}</span> : null}
+                {(() => {
+                  const d = project.measures[m.number - 1];
+                  if (!d) return null;
+                  return (
+                    <>
+                      {d.repeatStart ? <span className="tl-struct" aria-label="反復開始">𝄆</span> : null}
+                      {d.ending ? <span className="tl-struct tl-ending" aria-label={`番括弧${d.ending}`}>{d.ending}.</span> : null}
+                      {d.tempo ? <span className="tl-struct">♩={d.tempo}</span> : null}
+                      {d.repeatEnd ? <span className="tl-struct tl-repeat-end" aria-label="反復終了">𝄇{d.repeatEnd > 2 ? `×${d.repeatEnd}` : ''}</span> : null}
+                    </>
+                  );
+                })()}
               </div>
             ))}
           </div>
@@ -343,6 +357,40 @@ export function Timeline(props: Props) {
                 !
               </span>
             ))}
+          </div>
+        </div>
+        <div className="tl-dirs" style={{ height: DIR_HEIGHT }}>
+          <div className="tl-corner" style={{ width: LABEL_WIDTH }}>記号</div>
+          <div className="tl-dirs-row" style={{ width }}>
+            {project.directions.map((d) => {
+              const lane = d.target === 'all' ? '' : (project.lanes.find((l) => l.id === d.target)?.name ?? d.target);
+              const label =
+                d.kind === 'segno' ? '𝄋' : d.kind === 'coda' ? '𝄌' : d.kind === 'pedal' ? 'Ped.' : d.kind === 'wedge' ? (d.value === 'crescendo' ? 'cresc.' : 'dim.') : d.value;
+              const span = d.end ? Math.max(8, x(sub(d.end, d.time))) : undefined;
+              return (
+                <span
+                  key={d.id}
+                  className={`tl-dir tl-dir-${d.kind}${d.kind === 'wedge' ? ` is-${d.value}` : ''}${span !== undefined ? ' is-span' : ''}`}
+                  style={{ left: x(d.time), ...(span !== undefined ? { width: span } : {}) }}
+                  title={lane ? `${label}（${lane}）` : label}
+                >
+                  {d.kind === 'wedge' ? (
+                    <svg viewBox="0 0 100 16" preserveAspectRatio="none" width="100%" height="16" aria-label={label}>
+                      <polyline
+                        points={d.value === 'crescendo' ? '100,2 0,8 100,14' : '0,2 100,8 0,14'}
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    </svg>
+                  ) : (
+                    label
+                  )}
+                  {lane ? <small>{lane}</small> : null}
+                </span>
+              );
+            })}
           </div>
         </div>
         <div
@@ -399,6 +447,7 @@ export function Timeline(props: Props) {
                             <span className="tl-block-lyric">{c.text}{c.hyphen ? ' -' : ''}</span>
                           );
                         })()}
+                        {e.kind === 'note' && e.marks?.length ? <span className="tl-marks" aria-label={e.marks.map((k) => MARK_LABELS[k]).join('・')}>{e.marks.map((k) => MARK_GLYPHS[k]).join('')}</span> : null}
                         {tieFrom.has(e.id) ? <span className="tl-tie" aria-label="タイ">‿</span> : null}
                         {showHandles ? (
                           <>

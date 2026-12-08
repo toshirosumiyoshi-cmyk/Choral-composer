@@ -2,7 +2,7 @@ import { computeMeasures, measureAt, totalLength } from './measures';
 import { eventEnd, laneEvents, overlaps } from './project';
 import { eq, gt, isPositive, isRational, lt } from './rational';
 import { isAlter, isStep, pitchEquals } from './pitch';
-import { MARKS, SCHEMA_VERSION, type Id, type Project } from './types';
+import { DIRECTION_KINDS, MARKS, SCHEMA_VERSION, type Id, type Project } from './types';
 import { tupletProblems } from './tuplets';
 
 export type IssueSeverity = 'error' | 'warning';
@@ -124,10 +124,24 @@ export function validateProject(p: Project): Issue[] {
     if (!isRational(h.time) || lt(h.time, [0, 1]) || !lt(h.time, end)) err('harmony.time', `和声ラベルの位置が不正です: ${h.label}`);
   }
   for (const d of p.directions) {
-    if (!isRational(d.time) || lt(d.time, [0, 1]) || !lt(d.time, end)) err('direction.time', `強弱記号の位置が不正です: ${d.value}`);
-    if (d.target !== 'all' && !laneIds.has(d.target)) err('direction.target', `強弱記号の対象レーンがありません: ${d.target}`);
-    if (!DYNAMICS.includes(d.value)) err('direction.value', `未対応の強弱記号です: ${d.value}`);
+    if (!isRational(d.time) || lt(d.time, [0, 1]) || !lt(d.time, end)) err('direction.time', `記号の位置が不正です: ${d.value || d.kind}`);
+    if (d.target !== 'all' && !laneIds.has(d.target)) err('direction.target', `記号の対象レーンがありません: ${d.target}`);
+    if (!DIRECTION_KINDS.includes(d.kind)) err('direction.kind', `未対応の指示です: ${d.kind}`);
+    if (d.kind === 'dynamic' && !DYNAMICS.includes(d.value)) err('direction.value', `未対応の強弱記号です: ${d.value}`);
+    if (d.kind === 'wedge' && d.value !== 'crescendo' && d.value !== 'diminuendo') err('direction.value', `松葉の種類が不正です: ${d.value}`);
+    if (d.kind === 'words' && (d.value.trim() === '' || d.value.length > 60)) err('direction.value', '文字の指示が空か長すぎます');
+    if (d.kind === 'wedge' || d.kind === 'pedal') {
+      if (!d.end || !isRational(d.end) || !gt(d.end, d.time) || gt(d.end, end)) err('direction.end', `範囲記号の終わりが不正です: ${d.kind}`);
+    } else if (d.end) err('direction.end', `この記号は範囲を持ちません: ${d.kind}`);
   }
+  measures.forEach((m) => {
+    const def = p.measures[m.number - 1];
+    if (!def) return;
+    if (def.repeatEnd !== undefined && (!Number.isInteger(def.repeatEnd) || def.repeatEnd < 2 || def.repeatEnd > 10))
+      err('measure.repeat', `第${m.number}小節：反復回数は 2〜10 です`, { measure: m.number });
+    if (def.ending !== undefined && !/^[1-9](,[1-9])*$/.test(def.ending))
+      err('measure.ending', `第${m.number}小節：番括弧は「1」「2」「1,2」の形です`, { measure: m.number });
+  });
   for (const e of Object.values(p.events)) {
     if (e.kind === 'note' && e.marks?.some((m) => !MARKS.includes(m))) err('event.mark', '未対応の記号があります', { eventId: e.id });
   }

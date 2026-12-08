@@ -17,6 +17,10 @@ import { PitchPanel } from './PitchPanel';
 import { ChordPanel } from './ChordPanel';
 import { TextDialog } from './TextDialog';
 import { LyricPanel } from './LyricPanel';
+import { SymbolBar } from './SymbolBar';
+import { AiLyricsDialog } from './AiLyricsDialog';
+import { StaffPreview } from './StaffPreview';
+import { isPrimaryLane } from '../commands/lanes';
 import { mapKey } from './keyboard';
 import { writtenToRational } from '../domain/durations';
 import type { Meter } from '../domain/types';
@@ -76,6 +80,9 @@ export function App() {
   const [muted, setMuted] = useState<Set<Id>>(new Set());
   const [solo, setSolo] = useState<Set<Id>>(new Set());
   const [textOpen, setTextOpen] = useState(false);
+  const [symOpen, setSymOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [staffOpen, setStaffOpen] = useState(false);
   const ref = useRef(session);
   ref.current = session;
   const fileInput = useRef<HTMLInputElement>(null);
@@ -226,10 +233,12 @@ export function App() {
   const ctxTime = S.contextTime(session);
   const keySig = S.keyAt(project, ctxTime);
   const scale = S.inputScale(session, ctxTime);
-  const meterHere = (() => {
+  const measureHere = (() => {
     const ms = computeMeasures(project);
-    return (measureAt(ms, ctxTime) ?? ms[ms.length - 1]!).meter;
+    return measureAt(ms, ctxTime) ?? ms[ms.length - 1]!;
   })();
+  const meterHere = measureHere.meter;
+  const targetLane = project.lanes.find((l) => l.id === editor.targetLaneId);
   const warnings = useMemo(() => S.harmonyWarnings(session), [session]);
   const chordPv = useMemo(() => (editor.mode === 'chord' ? S.chordPreview(session) : null), [session, editor.mode]);
   const chordGhost = (() => {
@@ -306,6 +315,7 @@ export function App() {
         />
         <button type="button" className="tool" onClick={exportXml}>XML出力</button>
         <button type="button" className="tool" onClick={() => setTextOpen(true)}>テキスト</button>
+        <button type="button" aria-pressed={staffOpen} className={`tool${staffOpen ? ' is-on' : ''}`} onClick={() => setStaffOpen((v) => !v)}>五線</button>
         <span className="sep" />
         <button type="button" className="tool" disabled={!canUndo(session.history)} onClick={() => run((s) => S.undo(s))}>↶ 戻す</button>
         <button type="button" className="tool" disabled={!canRedo(session.history)} onClick={() => run((s) => S.redo(s))}>↷ やり直す</button>
@@ -452,12 +462,39 @@ export function App() {
         <button type="button" className="tool" onClick={() => run((s) => S.fillSelectionLaneWithRests(s))}>空欄→休符</button>
         <button type="button" className="tool danger" onClick={() => run((s) => S.deleteSelection(s))}>削除</button>
         <span className="sep" />
+        <button type="button" aria-pressed={symOpen} className={`tool${symOpen ? ' is-on' : ''}`} onClick={() => setSymOpen((v) => !v)}>記号・伴奏</button>
         <label className="toggle">
           <input type="checkbox" checked={editor.harmonyCheck} onChange={(e) => run((s) => S.setHarmonyCheck(s, e.target.checked))} />
           和声チェック{editor.harmonyCheck ? `（${warnings.length}件）` : ''}
         </label>
         <span className="message" role="status" aria-live="polite">{message}</span>
       </div>
+
+      {symOpen ? (
+        <SymbolBar
+          measureNumber={measureHere.number}
+          measureDef={project.measures[measureHere.number - 1] ?? {}}
+          stack={editor.stack}
+          stackPitches={editor.stackPitches}
+          canRemoveLane={!!targetLane && !isPrimaryLane(project, targetLane)}
+          targetLaneName={targetLane?.name ?? ''}
+          onMark={(m) => run((s) => S.toggleMarkHere(s, m))}
+          onPoint={(k, v, sc) => run((s) => S.addPointHere(s, k, v, sc))}
+          onSpan={(k, v, sc) => run((s) => S.addSpanHere(s, k, v, sc))}
+          onRemoveSymbols={() => run((s) => S.removeSymbolsHere(s))}
+          onMeasure={(patch) => run((s) => S.setMeasureHere(s, patch))}
+          onStack={(on) => run((s) => S.setStack(s, on))}
+          onPlaceStack={() => run((s, f) => S.placeStack(s, f))}
+          onRepeat={(full) => run((s, f) => S.repeatPreviousHere(s, full, f))}
+          onPattern={(pt, u, te) => run((s, f) => S.applyPatternHere(s, pt, u, te, f))}
+          onAddLane={() => run((s) => S.addLaneHere(s))}
+          onRemoveLane={() => run((s, f) => S.removeLaneHere(s, f))}
+          onAiLyrics={() => setAiOpen(true)}
+          onMessage={setMessage}
+        />
+      ) : null}
+
+      {staffOpen ? <StaffPreview project={project} onClose={() => setStaffOpen(false)} /> : null}
 
       <main className="main">
         <Timeline
@@ -491,6 +528,15 @@ export function App() {
             run((s) => ({ ...S.importNotation(s, p), message: `テキストを読み込みました（元に戻すで戻せます）${w.length ? `／未対応 ${w.length} 件は読み込んでいません` : ''}` }));
             setTextOpen(false);
           }}
+        />
+      ) : null}
+
+      {aiOpen ? (
+        <AiLyricsDialog
+          project={project}
+          verse={editor.lyricVerse}
+          onImport={(raw) => run((s, f) => S.importLyricsResult(s, raw, f))}
+          onClose={() => setAiOpen(false)}
         />
       ) : null}
 

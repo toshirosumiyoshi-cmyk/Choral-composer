@@ -31,7 +31,7 @@ MusicXML 4.0 の XSD は `tests/musicxml/schema/` にローカル固定（W3C �
 
 > 作業フォルダが OneDrive 配下にあるため、`node_modules` の同期で重くなる場合は OneDrive の同期対象から外すか、フォルダを移動してください。
 
-## 現在の状態（Phase 4 進行中）
+## 現在の状態（Phase 5 まで実装済み）
 
 | 機能 | 状態 |
 |---|---|
@@ -53,8 +53,14 @@ MusicXML 4.0 の XSD は `tests/musicxml/schema/` にローカル固定（W3C �
 | MusicXML 出力の追加：連符、アーティキュレーション・フェルマータ、強弱記号、和声ラベル | ✅ XSD・music21 で検証済み |
 | **テキスト記法 v1**：書き出し（正規形）と読み込み（エラー時は変更なし・Undo 可）、`~~` で小節またぎの1音 | ✅ |
 | **歌詞入力**（「歌詞」モード）：1音ずつ Enter で次の音へ／まとめて流し込み（割当数・余り・上書きを事前表示）、メリスマ `_`、歌詞なし `*`、英語の音節 `Glo- ry`、複数番、上書きの確認 | ✅ |
-| AI連携の歌詞JSON・divisi・ピアノ重音入力/独立voice/伴奏パターン | ⏳ Phase 4 |
-| 演奏記号・曲構造・五線譜プレビュー・PWA | ⏳ Phase 5 |
+| **AI 歌詞連携**（T18）：依頼 JSON（音の ID・音高・位置・長さ・既存歌詞）を作って外部 AI に渡し、返答 JSON を厳密に検査（古い revision・未知 ID・休符・タイの続き・重複・メリスマ先の不整合など）→ 差分を表示して取り込み（Undo 可） | ✅ |
+| **divisi・独立 voice**：各声部に S.2 などを追加（同じパートの voice 2〜4）、ピアノは右手2（voice 2）・左手2（voice 6）。音のない小節は出力しない | ✅ XSD 検証済み |
+| **ピアノ**：重音の入力（音名を集めて配置）、前の音・和音の複製、伴奏パターン（刻み・分散和音・アルベルティ・ワルツ。和声ラベル、なければ四声から） | ✅ |
+| **演奏記号**：アクセント等・ブレス・カエスーラ・トリル・アルペジオ、強弱（全体／声部）、クレッシェンド・ディミヌエンド、文字の指示、ペダル、セーニョ・コーダ | ✅ XSD 検証済み |
+| **曲構造**：反復記号（回数）・番括弧・D.C./D.S./Fine/To Coda、**再生も演奏順に従う**。小節ごとのテンポ・練習番号 | ✅ |
+| **五線プレビュー**（確認用・OpenSheetMusicDisplay で書き出し XML を描画、初回のみ遅延読み込み） | ✅ |
+| **PWA**：ホーム画面に追加・オフライン起動（本番ビルドで service worker が全ファイルを保存） | ✅ |
+| 装飾音（前打音・後打音） | ❌ 未対応（spec-review H-1） |
 
 ### タブレットでの操作
 
@@ -65,6 +71,14 @@ MusicXML 4.0 の XSD は `tests/musicxml/schema/` にローカル固定（W3C �
 - 「和音」モード：入力位置を決め、度数などを選んで「配置して進む」。和声行（小節番号の下）をタップするとラベルを直接書ける。
 - 「3連」：空欄なら枠を作って続けて音名を入力、音を選んでいればその音を3等分。
 - 「歌詞」モード：音をタップして文字を入れ Enter（次の音へ進む）。「はるの」のように続けて書けば1文字ずつ順に入る。`_` でメリスマ、`*` で飛ばす、`"かっ"` のように引用符で囲むと1音にまとめる。番は「番」で切替。
+- 「記号・伴奏」で操作バーを開く（横スクロール）。対象は **範囲選択 > 選択した音 > 入力位置（の小節）**。
+  - アーティキュレーションは選択した音（重音はまとめて）に付け外し。強弱・文字・𝄋・𝄌 は選択の先頭（入力位置）に、cresc./dim./Ped. は範囲（選択した音の範囲）に置く。「全体／この声部」で対象を切替。
+  - 反復開始・反復終了（回数）・番括弧・練習番号・テンポは入力位置の小節に付く。
+  - 「重音」を ON にして音名を押して集め（もう一度押すと外れる）「配置」。「前を複製」で前の音・和音を繰り返す。
+  - 「伴奏を置く」：選んだパターンで右手・左手を作る（既存の音は確認のうえ置換）。
+  - 「＋声部」で対象声部に divisi（S.2 など）を追加。「AI 歌詞…」で依頼 JSON の作成と返答の取り込み。
+- 「五線」で楽譜の見た目を確認（編集はタイムラインで）。
+- iPad：Safari の共有 →「ホーム画面に追加」でアプリとして起動（本番ビルドを配信したとき）。
 
 ## 構成
 
@@ -72,13 +86,14 @@ MusicXML 4.0 の XSD は `tests/musicxml/schema/` にローカル固定（W3C �
 src/
   domain/    純粋TSの音楽モデル（DOM 非依存）：rational, pitch, keys(調・移動ド), durations, measures, types, project, validate,
              tuplets, harmony(和音の綴り・ラベル), voicing(四声配置), harmonyCheck(和声警告), lyrics(歌唱単位の分割)
-  commands/  編集コマンド（edit, range, tuplet, harmony, lyrics）と Undo/Redo 履歴
+  commands/  編集コマンド（edit, range, tuplet, harmony, lyrics, lyricsExchange(AI 歌詞), lanes(divisi), piano, symbols）と Undo/Redo 履歴
   notation/  テキスト記法 v1 のパーサと正規形シリアライザ
   editor/    入力コントローラ（カーソル・選択・範囲・入力モード・移動ドの状態遷移）
   musicxml/  MusicXML 4.0 出力（決定的な変換器）
   storage/   JSON 形式と IndexedDB 自動保存
   playback/  再生スケジュール（純粋）と Web Audio プレーヤー、試聴
-  ui/        React コンポーネント（Timeline, PitchPanel, ChordPanel, LyricPanel, TextDialog, App）
+  ui/        React コンポーネント（Timeline, PitchPanel, ChordPanel, LyricPanel, SymbolBar, AiLyricsDialog, StaffPreview, TextDialog, App）
+public/      PWA の manifest・アイコン（scripts/make-icons.mjs で生成）。sw.js はビルド時に vite.config.ts が生成
 tests/       Vitest、fixtures/（朝の光：JSON とテキスト記法）、music21/（Python 検証）、musicxml/schema/（公式 XSD）
 docs/        仕様レビュー、データモデル、状態遷移、テスト計画
 ```

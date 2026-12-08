@@ -21,9 +21,9 @@ interface EventBase {
   readonly tupletIds?: readonly Id[];
 }
 
-/** 音符に付く記号（Phase 3 はテキスト記法・MusicXML 用。パレット UI は Phase 5）。 */
-export type Mark = 'accent' | 'staccato' | 'tenuto' | 'marcato' | 'fermata' | 'breath';
-export const MARKS: readonly Mark[] = ['accent', 'staccato', 'tenuto', 'marcato', 'fermata', 'breath'];
+/** 音符に付く記号。 */
+export type Mark = 'accent' | 'staccato' | 'tenuto' | 'marcato' | 'fermata' | 'breath' | 'caesura' | 'trill' | 'arpeggio';
+export const MARKS: readonly Mark[] = ['accent', 'staccato', 'tenuto', 'marcato', 'fermata', 'breath', 'caesura', 'trill', 'arpeggio'];
 
 export interface NoteEvent extends EventBase {
   readonly kind: 'note';
@@ -91,6 +91,12 @@ export interface MeasureDef {
   readonly length?: Rational;
   readonly rehearsal?: string;
   readonly tempo?: number;
+  /** 反復開始の小節線（小節の左）。 */
+  readonly repeatStart?: boolean;
+  /** 反復終了の小節線（小節の右）。値は演奏回数（通常 2）。 */
+  readonly repeatEnd?: number;
+  /** 番括弧（"1"、"2"、"1,2" など）。同じ値の連続した小節が1つの括弧になる。 */
+  readonly ending?: string;
 }
 
 export interface TieEdge {
@@ -159,13 +165,25 @@ export interface HarmonyEvent {
   readonly chord?: ChordSpec;
 }
 
-/** 時点の指示（v1：強弱のみ。範囲記号は Phase 5）。target は 'all' またはレーン ID。 */
+/**
+ * 指示。target は 'all' またはレーン ID。
+ * - dynamic：強弱（value = pp 等）
+ * - wedge：cresc./dim. の松葉（value = crescendo | diminuendo、end まで）
+ * - words：発想標語・rit.・D.C. 等の文字（value = 文字）
+ * - pedal：ダンパーペダル（end まで。ピアノのレーン）
+ * - segno / coda：記号（value は空）
+ */
+export type DirectionKind = 'dynamic' | 'wedge' | 'words' | 'pedal' | 'segno' | 'coda';
+export const DIRECTION_KINDS: readonly DirectionKind[] = ['dynamic', 'wedge', 'words', 'pedal', 'segno', 'coda'];
+
 export interface Direction {
   readonly id: Id;
   readonly time: Rational;
   readonly target: 'all' | Id;
-  readonly kind: 'dynamic';
+  readonly kind: DirectionKind;
   readonly value: string;
+  /** 範囲の終わり（wedge・pedal）。 */
+  readonly end?: Rational;
 }
 
 export interface ProjectMetadata {
@@ -193,5 +211,8 @@ export interface Project {
   readonly directions: readonly Direction[];
 }
 
-/** 2: tuplets / harmonies / directions / marks を追加。 */
-export const SCHEMA_VERSION = 2;
+/**
+ * 2: tuplets / harmonies / directions / marks を追加。
+ * 3: 指示の種類（wedge・words・pedal・segno・coda）、小節の反復・番括弧、記号（caesura・trill・arpeggio）。
+ */
+export const SCHEMA_VERSION = 3;

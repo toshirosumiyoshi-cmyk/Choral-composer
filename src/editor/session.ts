@@ -42,8 +42,12 @@ import {
 } from '../domain/keys';
 import { eventEnd, getLane, laneEvents } from '../domain/project';
 import { add, eq, floorTo, gt, le, lt, max, mul, rat, sub, ZERO, type Rational } from '../domain/rational';
-import { nearestPitch, type Alter, type Pitch, type Step } from '../domain/pitch';
-import type { ChordSpec, Id, KeySignature, Meter, MusicEvent, NoteEvent, Project, WrittenDuration } from '../domain/types';
+import { formatPitch, midi as midiOf, nearestPitch, type Alter, type Pitch, type Step } from '../domain/pitch';
+import { placeNotes, repeatPrevious, applyPattern, type PatternKind } from '../commands/piano';
+import { addDirection, removeDirectionsIn, setMeasureFlags, toggleMark, type MeasurePatch } from '../commands/symbols';
+import { addLane, isPrimaryLane, removeLane } from '../commands/lanes';
+import { applyLyricsResult } from '../commands/lyricsExchange';
+import type { ChordSpec, Id, KeySignature, Mark, Meter, MusicEvent, NoteEvent, Project, WrittenDuration } from '../domain/types';
 
 export type InputMode = 'melody' | 'satb' | 'chord' | 'lyric';
 
@@ -88,6 +92,10 @@ export interface EditorState {
   readonly harmonyCheck: boolean;
   /** 歌詞入力・表示の番（1始まり）。 */
   readonly lyricVerse: number;
+  /** 重音モード（ピアノ）：音名で音を集め、「配置」で確定する。 */
+  readonly stack: boolean;
+  /** 重音モードで選んでいる音。 */
+  readonly stackPitches: readonly Pitch[];
 }
 
 export interface Session {
@@ -128,8 +136,137 @@ export function createSession(project: Project): Session {
       chordCandidate: 0,
       harmonyCheck: false,
       lyricVerse: 1,
+      stack: false,
+      stackPitches: [],
     },
   };
+}
+
+// ---------------------------------------------------------------- Phase 4/5：ピアノ・声部・記号・構造
+
+export function setStack(s: Session, on: boolean): ActionResult {
+  return { session: withEditor(s, { stack: on, stackPitches: [] }), message: on ? '重音モード：音名を押して集め、「配置」で確定します（もう一度押すと外れます）' : '' };
+}
+
+/** 重音モードで集めた音を入力位置に置き、入力音価だけ進む。 */
+export function placeStack(s: Session, force = false): ActionResult {
+  const cur = s.editor.cursor;
+  if (!cur) return { session: s, message: '入力位置をタップしてください' };
+  if (s.editor.stackPitches.length === 0) return { session: s, message: '音名を押して重音の音を選んでください' };
+  const duration = inputLengthAt(s, cur);
+  const r = placeNotes(project(s), { laneId: cur.laneId, time: cur.time, duration, pitches: s.editor.stackPitches }, { force });
+  if (!r.ok) return applyCommand(s, r);
+  const out = applyCommand(s, r, { cursor: { laneId: cur.laneId, time: add(cur.time, duration) }, stackPitches: [], lastInputId: null, selection: [] });
+  return { ...out, sound: s.editor.stackPitches };
+}
+
+/** 前の音・和音を複製して進む（full=true なら元の音価、false なら今の入力音価）。 */
+export function repeatPreviousHere(s: Session, full: boolean, force = false): ActionResult {
+  const cur = s.editor.cursor;
+  if (!cur) return { session: s, message: '入力位置をタップしてください' };
+  const r = repeatPrevious(project(s), cur.laneId, cur.time, full ? undefined : inputLengthAt(s, cur), { force });
+  if (!r.ok) return applyCommand(s, r);
+  const notes = r.ids.map((id) => r.project.events[id]).filter((e): e is NoteEvent => e?.kind === 'note');
+  return { ...applyCommand(s, r, { cursor: { laneId: cur.laneId, time: add(cur.time, r.duration) }, lastInputId: null }), sound: notes.map((n) => n.pitch) };
+}
+
+/** 選択（なければ入力位置）の時間範囲。範囲選択 > 選択の端 > 入力位置の小節。 */
+export function contextSpan(s: Session): { start: Rational; end: Rational; laneId: Id } {
+  const p = project(s);
+  if (s.editor.range) return { start: s.editor.range.start, end: s.editor.range.end, laneId: s.editor.targetLaneId };
+  const sel = s.editor.selection.map((id) => p.events[id]).filter((e): e is MusicEvent => !!e);
+  if (sel.length > 0) {
+    let a = sel[0]!.onset;
+    let b = eventEnd(sel[0]!);
+    for (const e of sel) {
+      if (lt(e.onset, a)) a = e.onset;
+      if (gt(eventEnd(e), b)) b = eventEnd(e);
+    }
+    return { start: a, end: b, laneId: sel[0]!.laneId };
+  }
+  const ms = computeMeasures(p);
+  const t = s.editor.cursor?.time ?? ZERO;
+  const m = measureAt(ms, t) ?? ms[ms.length - 1]!;
+  return { start: s.editor.cursor ? t : m.start, end: add(m.start, m.length), laneId: s.editor.cursor?.laneId ?? s.editor.targetLaneId };
+}
+
+export function toggleMarkHere(s: Session, mark: Mark): ActionResult {
+  return applyCommand(s, toggleMark(project(s), s.editor.selection, mark));
+}
+
+/** 強弱・文字・セーニョ・コーダを選択の先頭（または入力位置）に置く。scope=lane はその声部だけ。 */
+export function addPointHere(s: Session, kind: 'dynamic' | 'words' | 'segno' | 'coda', value: string, scope: 'all' | 'lane'): ActionResult {
+  const span = contextSpan(s);
+  const r = addDirection(project(s), { time: span.start, target: scope === 'all' ? 'all' : span.laneId, kind, value });
+  return applyCommand(s, r);
+}
+
+/** 松葉（cresc./dim.）・ペダルを範囲（範囲選択・選択した音の範囲）に置く。 */
+export function addSpanHere(s: Session, kind: 'wedge' | 'pedal', value: string, scope: 'all' | 'lane'): ActionResult {
+  if (!s.editor.range && s.editor.selection.length === 0) return { session: s, message: '範囲選択するか、音を選んでください' };
+  const span = contextSpan(s);
+  const p = project(s);
+  let target: Id | 'all' = scope === 'all' ? 'all' : span.laneId;
+  if (kind === 'pedal') {
+    const lane = p.lanes.find((l) => l.id === span.laneId);
+    const part = p.parts.find((x) => x.id === lane?.partId);
+    target = part?.kind === 'piano' ? span.laneId : (p.lanes.find((l) => l.id === 'PL')?.id ?? 'all');
+  }
+  return applyCommand(s, addDirection(p, { time: span.start, end: span.end, target, kind, value }));
+}
+
+export function removeSymbolsHere(s: Session): ActionResult {
+  const span = contextSpan(s);
+  return applyCommand(s, removeDirectionsIn(project(s), span.start, span.end));
+}
+
+/** 入力位置（選択）の小節の構造を変える。 */
+export function setMeasureHere(s: Session, patch: MeasurePatch): ActionResult {
+  const ms = computeMeasures(project(s));
+  const m = measureAt(ms, contextTime(s)) ?? ms[ms.length - 1]!;
+  const r = setMeasureFlags(project(s), m.number, patch);
+  const out = applyCommand(s, r);
+  return r.ok && !out.message ? { ...out, message: `第${m.number}小節を変更しました` } : out;
+}
+
+/** 対象声部に声部（divisi・独立 voice）を足す。 */
+export function addLaneHere(s: Session): ActionResult {
+  const r = addLane(project(s), s.editor.targetLaneId);
+  return applyCommand(s, r, r.ok ? { targetLaneId: r.laneId, cursor: s.editor.cursor ? { laneId: r.laneId, time: s.editor.cursor.time } : null } : {});
+}
+
+export function removeLaneHere(s: Session, force = false): ActionResult {
+  const p = project(s);
+  const lane = p.lanes.find((l) => l.id === s.editor.targetLaneId);
+  if (!lane) return { session: s };
+  if (isPrimaryLane(p, lane)) return { session: s, message: `${lane.name} は基本の声部なので削除できません（追加した声部を選んでください）` };
+  const primary = p.lanes.find((l) => l.partId === lane.partId && l.staff === lane.staff && isPrimaryLane(p, l))!;
+  const r = removeLane(p, lane.id, { force });
+  return applyCommand(s, r, r.ok ? { targetLaneId: primary.id, selection: [], cursor: s.editor.cursor ? { laneId: primary.id, time: s.editor.cursor.time } : null } : {});
+}
+
+/** 伴奏パターン：範囲（範囲選択／選択／入力位置の小節）に置く。toEnd=true なら入力位置の小節から曲末まで。 */
+export function applyPatternHere(s: Session, pattern: PatternKind, unit: Rational, toEnd: boolean, force = false): ActionResult {
+  const p = project(s);
+  let { start, end } = contextSpan(s);
+  if (toEnd) {
+    const ms = computeMeasures(p);
+    const m = measureAt(ms, start) ?? ms[0]!;
+    start = m.start;
+    end = totalLength(ms);
+  } else if (!s.editor.range && s.editor.selection.length === 0) {
+    const ms = computeMeasures(p);
+    const m = measureAt(ms, start) ?? ms[0]!;
+    start = m.start;
+  }
+  return applyCommand(s, applyPattern(p, { start, end, pattern, unit }, { force }));
+}
+
+/** AI の歌詞結果 JSON を取り込む。 */
+export function importLyricsResult(s: Session, raw: unknown, force = false): ActionResult {
+  const r = applyLyricsResult(project(s), raw, { force });
+  if (!r.ok && 'errors' in r) return { session: s, message: `取り込めません：${r.errors.slice(0, 3).join(' / ')}${r.errors.length > 3 ? ` ほか${r.errors.length - 3}件` : ''}` };
+  return applyCommand(s, r as CommandResult);
 }
 
 // ---------------------------------------------------------------- Phase 4：歌詞
@@ -630,6 +767,18 @@ function inputLengthAt(s: Session, cursor: Cursor): Rational {
 export function inputPitch(s: Session, pitch: Pitch, force = false): ActionResult {
   const p = project(s);
   const sel = s.editor.selection;
+  // 重音モード：音を選んで集め、「配置」で確定（カーソルは進めない）
+  if (s.editor.stack && sel.length === 0 && s.editor.cursor) {
+    const has = s.editor.stackPitches.some((x) => x.step === pitch.step && x.alter === pitch.alter && x.octave === pitch.octave);
+    const stackPitches = has
+      ? s.editor.stackPitches.filter((x) => !(x.step === pitch.step && x.alter === pitch.alter && x.octave === pitch.octave))
+      : [...s.editor.stackPitches, pitch].sort((a, b) => midiOf(a) - midiOf(b));
+    return {
+      session: withEditor(s, { stackPitches }),
+      message: stackPitches.length ? `重音：${stackPitches.map(formatPitch).join('・')}（「配置」で確定）` : '重音：音を選んでください',
+      ...(stackPitches.length ? { sound: stackPitches } : {}),
+    };
+  }
   if (sel.length === 1) {
     const r = applyCommand(s, replacePitch(p, sel[0]!, pitch, { breakTies: force }));
     return r.confirm || r.message ? r : { ...r, sound: [pitch] };

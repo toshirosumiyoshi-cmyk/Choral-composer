@@ -328,16 +328,17 @@ describe('テキスト記法 v1', () => {
     expect(ka.extendTo).toHaveLength(2);
     expect(p.lyrics.find((l) => l.text === 'Glo')!.syllabic).toBe('begin');
     expect(p.lyrics.find((l) => l.text === 'ry')!.syllabic).toBe('end');
-    expect(p.directions.map((d) => d.value)).toEqual(['p', 'mf']);
+    expect(p.directions.map((d) => `${d.kind}:${d.value}`)).toEqual(['dynamic:p', 'wedge:crescendo', 'pedal:', 'dynamic:mf']);
+    expect(p.measures[2]!.repeatEnd).toBe(2);
     expect(p.harmonies.map((h) => h.label)).toEqual(['Ⅰ', 'Ⅳ', 'Ⅰ']);
     const acc = Object.values(p.events).find((e) => e.kind === 'note' && e.marks?.includes('accent'));
     expect(acc).toBeTruthy();
   });
 
-  it('未対応の記法は黙って捨てず警告する', () => {
-    expect(warnings).toHaveLength(3);
-    expect(warnings.join('\n')).toContain('@span');
-    expect(warnings.join('\n')).toContain('@bar');
+  it('@span（松葉・ペダル）と @bar（反復）を読み込み、未対応の種類は黙って捨てず警告する', () => {
+    expect(warnings).toHaveLength(0);
+    const r = parseNotation('meter: 4/4\nkey: Do major\nparts: S\n\nM 1\nS: Do@5:1\n@span 0 4 all accel\n');
+    expect(r.warnings.join('\n')).toContain('@span accel');
   });
 
   it('MusicXML に出力できる（連符・強弱・和声ラベル・記号）', () => {
@@ -406,7 +407,7 @@ describe('JSON 移行', () => {
     void _c;
     const text = JSON.stringify({ format: 'choral-composer', schemaVersion: 1, savedAt: '', project: { ...old, schemaVersion: 1 } });
     const q = deserializeProject(text);
-    expect(q.schemaVersion).toBe(2);
+    expect(q.schemaVersion).toBe(3);
     expect(q.tuplets).toEqual([]);
   });
 });

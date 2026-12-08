@@ -123,5 +123,11 @@ export function parseSpn(text: string): Pitch {
   return pitch(m[1] as Step, alter, Number(m[3]));
 }
 
+/** parseSpn の逆（"C4"、"F#5"、"Bb3"）。 */
+export function formatSpn(p: Pitch): string {
+  const acc = ({ [-2]: 'bb', [-1]: 'b', 0: '', 1: '#', 2: '##' } as Record<number, string>)[p.alter] ?? '';
+  return `${p.step}${acc}${p.octave}`;
+}
+
 /** 色相（仮案）：ド赤、レ橙、ミ黄、ファ青緑、ソ緑、ラ青、シ紫。 */
 export const STEP_HUES: Record<Step, number> = { C: 0, D: 30, E: 52, F: 170, G: 120, A: 215, B: 275 };

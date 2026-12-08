@@ -24,6 +24,8 @@ type Migration = (raw: Record<string, unknown>) => Record<string, unknown>;
 const MIGRATIONS: Record<number, Migration> = {
   // 1 → 2：連符・和声ラベル・強弱の配列を追加
   1: (p) => ({ ...p, tuplets: [], harmonies: [], directions: [] }),
+  // 2 → 3：追加はすべて任意項目（既存データはそのまま有効）
+  2: (p) => p,
 };
 
 export class ImportError extends Error {

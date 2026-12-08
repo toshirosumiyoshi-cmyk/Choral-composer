@@ -10,6 +10,7 @@
 import { fifthsOfMajor, keyTonic } from '../domain/keys';
 import { computeMeasures, type MeasureInfo } from '../domain/measures';
 import { createProject, eventEnd, laneEvents, newId } from '../domain/project';
+import { addLane } from '../commands/lanes';
 import { decomposeDuration, rationalToWritten, writtenToRational } from '../domain/durations';
 import { add, eq, gt, lt, max, min, rat, sub, ZERO, type Rational } from '../domain/rational';
 import { midi, nearestPitch, pitchEquals, transposeOctave, type Alter, type Pitch, type Step } from '../domain/pitch';
@@ -92,8 +93,21 @@ const MARK_NAMES: Record<string, Mark> = {
   marcato: 'marcato',
   fermata: 'fermata',
   breath: 'breath',
+  caesura: 'caesura',
+  trill: 'trill',
+  arpeggio: 'arpeggio',
 };
-const MARK_TEXT: Record<Mark, string> = { accent: 'accent', staccato: 'stacc', tenuto: 'tenuto', marcato: 'marcato', fermata: 'fermata', breath: 'breath' };
+const MARK_TEXT: Record<Mark, string> = {
+  accent: 'accent',
+  staccato: 'stacc',
+  tenuto: 'tenuto',
+  marcato: 'marcato',
+  fermata: 'fermata',
+  breath: 'breath',
+  caesura: 'caesura',
+  trill: 'trill',
+  arpeggio: 'arpeggio',
+};
 
 /** 音楽トークンの正規化（全角英数字・♯♭𝄪𝄫♮）。引用符の中は変えない。列位置は保つ。 */
 export function normalizeMusic(s: string): string {
@@ -382,6 +396,10 @@ function lyricTokens(s: string): { text: string; quoted: boolean; hyphen: boolea
 // ---------------------------------------------------------------- 読み込み
 
 const LANE_IDS = ['S', 'A', 'T', 'B', 'PR', 'PL'];
+/** 基本の声部 ID と追加声部（S.2〜S.4、PR.2 など）。 */
+function isLaneIdText(id: string): boolean {
+  return LANE_IDS.includes(id) || /^(S|A|T|B|PR|PL)\.[2-4]$/.test(id);
+}
 
 interface Ref {
   measure: number;
@@ -441,13 +459,26 @@ export function parseNotation(src: string): ParseResult {
   if (!Number.isInteger(tempo) || tempo < 20 || tempo > 400) errors.push({ line: header.tempo?.line ?? 1, col: 1, message: 'tempo は 20〜400 の整数です' });
   const partIds = header.parts ? normalizeMusic(header.parts.value).split(/\s+/).filter(Boolean) : ['S', 'A', 'T', 'B'];
   for (const id of partIds)
-    if (!LANE_IDS.includes(id))
-      errors.push({ line: header.parts?.line ?? 1, col: 1, message: `未対応の声部IDです: ${id}（divisi・独立voice は Phase 4）` });
+    if (!isLaneIdText(id))
+      errors.push({ line: header.parts?.line ?? 1, col: 1, message: `未対応の声部IDです: ${id}（S A T B PR PL、追加声部は S.2〜S.4 / PR.2 など）` });
   if (blocks.length === 0) errors.push({ line: lines.length, col: 1, message: '小節（M 1 …）がありません' });
   if (errors.length > 0) throw new NotationParseError(errors);
 
-  const piano = partIds.includes('PR') || partIds.includes('PL');
-  const base = createProject({ title: str('title') ?? '無題', measures: blocks.length, piano });
+  const piano = partIds.some((id) => id.startsWith('PR') || id.startsWith('PL'));
+  let base = createProject({ title: str('title') ?? '無題', measures: blocks.length, piano });
+  // 追加声部（divisi・独立 voice）：番号順に足す
+  for (const id of [...partIds].filter((x) => x.includes('.')).sort()) {
+    const root = id.split('.')[0]!;
+    while (!base.lanes.some((l) => l.id === id)) {
+      const r = addLane(base, root);
+      if (!r.ok) {
+        errors.push({ line: header.parts?.line ?? 1, col: 1, message: `${id}：${r.error.message}` });
+        break;
+      }
+      base = r.project;
+    }
+  }
+  if (errors.length > 0) throw new NotationParseError(errors);
   const lanesById = new Map<Id, Lane>(base.lanes.map((l) => [l.id, l]));
 
   // 小節定義
@@ -836,6 +867,11 @@ export function parseNotation(src: string): ParseResult {
       } else if (m[3] === 'harmony') {
         const label = quoted(val, ev.line);
         if (label) harmonies.push({ id: newId('h'), time, label });
+      } else if (m[3] === 'words') {
+        const text = quoted(val, ev.line);
+        if (text) directions.push({ id: newId('d'), time, target, kind: 'words', value: text });
+      } else if (m[3] === 'segno' || m[3] === 'coda') {
+        directions.push({ id: newId('d'), time, target, kind: m[3], value: '' });
       } else if (m[3] === 'rehearsal' || m[3] === 'tempo') {
         if (!eq(off, ZERO)) {
           errors.push({ line: ev.line, col: 1, message: `${m[3]} は小節の先頭（位置 0）に限ります` });
@@ -864,8 +900,55 @@ export function parseNotation(src: string): ParseResult {
       if (!ia || !ib) continue;
       if (kind === 'slur') slurs.push({ id: newId('sl'), start: ia, end: ib });
       else fixedTies.push({ from: ia, to: ib });
-    } else if (kind === 'span' || kind === 'bar') {
-      warnings.push(`${ev.line}行：@${kind} は未対応（演奏記号・反復は Phase 5）のため読み込みませんでした：${ev.text}`);
+    } else if (kind === 'span') {
+      // @span 開始 終了 対象 種類。終了は小節内の位置、または「m小節番号+位置」で後の小節（拡張 A-8）
+      const m = /^(\S+)\s+(\S+)\s+(\S+)\s+(\w+)\s*$/.exec(rest);
+      if (!m) {
+        errors.push({ line: ev.line, col: 1, message: '@span は「@span 開始 終了 対象 種類」です' });
+        continue;
+      }
+      const off = parseRationalText(m[1]!);
+      if (!off || !lt(off, ev.m.length)) {
+        errors.push({ line: ev.line, col: 1, message: `開始位置が小節の外です: ${m[1]}` });
+        continue;
+      }
+      const em = /^m(\d+)\+(.+)$/.exec(m[2]!);
+      let endTime: Rational | null = null;
+      if (em) {
+        const target = measures[Number(em[1]) - 1];
+        const eo = parseRationalText(em[2]!);
+        if (target && eo && !gt(eo, target.length)) endTime = add(target.start, eo);
+      } else {
+        const eo = parseRationalText(m[2]!);
+        if (eo && !gt(eo, ev.m.length)) endTime = add(ev.m.start, eo);
+      }
+      const time = add(ev.m.start, off);
+      if (!endTime || !gt(endTime, time)) {
+        errors.push({ line: ev.line, col: 1, message: `終了位置が読めません: ${m[2]}（小節内の位置、または m5+0 のように小節番号+位置）` });
+        continue;
+      }
+      const target = m[3]!;
+      if (target !== 'all' && !partIds.includes(target)) {
+        errors.push({ line: ev.line, col: 1, message: `対象が読めません: ${target}` });
+        continue;
+      }
+      const k = m[4]!;
+      if (k === 'crescendo' || k === 'diminuendo' || k === 'cresc' || k === 'dim') {
+        directions.push({ id: newId('d'), time, end: endTime, target, kind: 'wedge', value: k.startsWith('c') ? 'crescendo' : 'diminuendo' });
+      } else if (k === 'pedal') {
+        directions.push({ id: newId('d'), time, end: endTime, target, kind: 'pedal', value: '' });
+      } else warnings.push(`${ev.line}行：@span ${k} は未対応のため読み込みませんでした（crescendo / diminuendo / pedal）`);
+    } else if (kind === 'bar') {
+      const idx = ev.m.number - 1;
+      const toks = rest.trim().split(/\s+/);
+      if (toks[0] === 'left' && toks[1] === 'repeat-start' && toks.length === 2) measureDefs[idx] = { ...measureDefs[idx]!, repeatStart: true };
+      else if (toks[0] === 'right' && toks[1] === 'repeat-end' && toks.length <= 3) {
+        const n = toks[2] ? Number(toks[2]) : 2;
+        if (!Number.isInteger(n) || n < 2 || n > 10) errors.push({ line: ev.line, col: 1, message: '反復回数は 2〜10 です' });
+        else measureDefs[idx] = { ...measureDefs[idx]!, repeatEnd: n };
+      } else if (toks[0] === 'ending' && toks.length === 2 && /^[1-9](,[1-9])*$/.test(toks[1]!.replace(/"/g, ''))) {
+        measureDefs[idx] = { ...measureDefs[idx]!, ending: toks[1]!.replace(/"/g, '') };
+      } else errors.push({ line: ev.line, col: 1, message: '@bar は「left repeat-start」「right repeat-end 2」「ending 1」のいずれかです' });
     } else errors.push({ line: ev.line, col: 1, message: `未対応のイベント行です: @${kind}` });
   }
   if (errors.length > 0) throw new NotationParseError(errors);
@@ -924,7 +1007,7 @@ export function serializeNotation(p: Project): SerializeResult {
   out.push(`meter: ${first.meter.beats}/${first.meter.beatType}`);
   out.push(`tempo: ${p.tempo}`);
   out.push(`parts: ${p.lanes.map((l) => l.id).join(' ')}`);
-  const unsupportedLane = p.lanes.filter((l) => !LANE_IDS.includes(l.id));
+  const unsupportedLane = p.lanes.filter((l) => !isLaneIdText(l.id));
   if (unsupportedLane.length > 0) warnings.push(`テキスト記法 v1 で書けない声部があります: ${unsupportedLane.map((l) => l.id).join(' ')}`);
 
   const tiedFrom = new Map<Id, Id>();
@@ -1096,7 +1179,24 @@ export function serializeNotation(p: Project): SerializeResult {
     };
     if (m.rehearsal) out.push(`@at 0 all rehearsal ${JSON.stringify(m.rehearsal)}`);
     if (m.tempo !== undefined) out.push(`@at 0 all tempo ${m.tempo}`);
-    for (const d of p.directions.filter((x) => inM(x.time))) out.push(`@at ${off(d.time)} ${d.target} dynamic ${d.value}`);
+    const mdef = p.measures[mi] ?? {};
+    if (mdef.repeatStart) out.push('@bar left repeat-start');
+    if (mdef.repeatEnd) out.push(`@bar right repeat-end ${mdef.repeatEnd}`);
+    if (mdef.ending) out.push(`@bar ending ${mdef.ending}`);
+    // 範囲の終わり：同じ小節なら位置、後の小節なら m番号+位置
+    const endText = (t: Rational) => {
+      if (!gt(t, mEnd)) return off(t);
+      const em = measures.find((x) => lt(x.start, t) && !gt(t, add(x.start, x.length)))!;
+      const o = sub(t, em.start);
+      return `m${em.number}+${o[1] === 1 ? o[0] : `${o[0]}/${o[1]}`}`;
+    };
+    for (const d of p.directions.filter((x) => inM(x.time))) {
+      if (d.kind === 'dynamic') out.push(`@at ${off(d.time)} ${d.target} dynamic ${d.value}`);
+      else if (d.kind === 'words') out.push(`@at ${off(d.time)} ${d.target} words ${JSON.stringify(d.value)}`);
+      else if (d.kind === 'segno' || d.kind === 'coda') out.push(`@at ${off(d.time)} ${d.target} ${d.kind}`);
+      else if (d.kind === 'wedge') out.push(`@span ${off(d.time)} ${endText(d.end!)} ${d.target} ${d.value}`);
+      else if (d.kind === 'pedal') out.push(`@span ${off(d.time)} ${endText(d.end!)} ${d.target} pedal`);
+    }
     for (const h of p.harmonies.filter((x) => inM(x.time))) out.push(`@at ${off(h.time)} all harmony ${JSON.stringify(h.label)}`);
     for (const s of p.slurs) {
       const a = p.events[s.start];

@@ -3,7 +3,7 @@
  * スケジュールは buildPlayNotes で作り、少し先読みして AudioContext の時刻に予約する。
  */
 import type { Project } from '../domain/types';
-import { buildPlayNotes, qToSec, secToQ, tempoMap, type MixOptions, type TempoSegment } from './schedule';
+import { buildPlayNotes, hasStructure, playOrder, qToSec, secToQ, tempoMap, type MixOptions, type PlaySegment, type TempoSegment } from './schedule';
 
 export interface PlayRequest {
   readonly project: Project;
@@ -51,18 +51,37 @@ export class Player {
     this.stop();
     const ctx = this.context();
     const map = tempoMap(req.project);
-    const notes = buildPlayNotes(req.project, req.fromQ, req.toQ, req.mix);
-    const endQ = req.toQ ?? notes.reduce((m, n) => Math.max(m, n.endQ), req.fromQ);
-    if (endQ <= req.fromQ) {
+    // 演奏順：範囲指定がなく反復・D.C. などがあれば楽譜の構造に従う
+    let segs: PlaySegment[];
+    if (req.toQ === undefined && hasStructure(req.project)) {
+      const order = playOrder(req.project);
+      const k = order.findIndex((s) => s.from <= req.fromQ + 1e-9 && req.fromQ < s.to - 1e-9);
+      segs = k < 0 ? [] : [{ from: req.fromQ, to: order[k]!.to }, ...order.slice(k + 1)];
+    } else {
+      const all = buildPlayNotes(req.project, req.fromQ, req.toQ, req.mix);
+      const endQ = req.toQ ?? all.reduce((m, n) => Math.max(m, n.endQ), req.fromQ);
+      segs = endQ > req.fromQ ? [{ from: req.fromQ, to: endQ }] : [];
+    }
+    if (segs.length === 0) {
       this.listener(null);
       return;
     }
     const t0 = ctx.currentTime + 0.08;
-    const base = qToSec(map, req.fromQ);
-    const at = (q: number) => t0 + (qToSec(map, q) - base) / req.speed;
-    for (const n of notes) this.voice(ctx, n.midi, at(n.startQ), at(n.endQ), n.gain);
+    // 区間ごとの開始（秒、速度倍率 1）
+    const starts: number[] = [];
+    let acc = 0;
+    for (const s of segs) {
+      starts.push(acc);
+      const base = qToSec(map, s.from);
+      for (const n of buildPlayNotes(req.project, s.from, s.to, req.mix)) {
+        const a = t0 + (acc + qToSec(map, n.startQ) - base) / req.speed;
+        const b = t0 + (acc + qToSec(map, n.endQ) - base) / req.speed;
+        this.voice(ctx, n.midi, a, b, n.gain);
+      }
+      acc += qToSec(map, s.to) - base;
+    }
     this.playing = true;
-    const loopLen = at(endQ) - t0;
+    const loopLen = acc / req.speed;
     const tick = () => {
       if (!this.playing) return;
       const elapsed = ctx.currentTime - t0;
@@ -74,7 +93,10 @@ export class Player {
         this.stop();
         return;
       }
-      this.listener(posQ(map, base, Math.max(0, elapsed) * req.speed));
+      const e = Math.max(0, elapsed) * req.speed;
+      let k = 0;
+      while (k + 1 < starts.length && starts[k + 1]! <= e) k++;
+      this.listener(posQ(map, qToSec(map, segs[k]!.from), e - starts[k]!));
       this.raf = requestAnimationFrame(tick);
     };
     this.raf = requestAnimationFrame(tick);

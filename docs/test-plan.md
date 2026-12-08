@@ -24,14 +24,15 @@
 | T10 | 連符・複付点・5連符の厳密な合計 | ✅ 3連・5連の作成/等分/解除、枠をまたぐ編集の拒否、移動・貼付、`time-modification`/`tuplet` 出力（`phase3.test.ts`・music21） |
 | T11 | 範囲コピー・移動 | ✅ `phase2.test.ts`（ID保持の移動、新IDのコピー、タイ・歌詞の再マップ、範囲外関係の切断、衝突の確認） |
 | T12 | 日本語・英語・複数番・メリスマ | ✅ `lyrics.test.ts`（分割規則、休符・タイ継続音を飛ばす、extend start/continue/stop、音節区分の付け直し、番の独立、上書き確認、テキスト往復、セッションの前進と Undo）・ブラウザ確認 |
-| T13 | ピアノ重音と独立voice | 🔶 重音・2譜表・backup の XML 出力は ✅（music21 照合）。入力 UI と独立voiceは Phase 4 |
+| T13 | ピアノ重音と独立voice | ✅ 重音・2譜表・backup（music21 照合）、重音入力・前の複製・伴奏パターン、divisi/独立 voice の追加・削除と `<forward>` 出力（`phase45.test.ts`・XSD・ブラウザ確認） |
 | T14 | 拍子変更 | ✅ 実時刻の保持、小節線をまたぐ音の確認、連符がまたぐ場合の拒否（`phase3.test.ts`・ブラウザ確認） |
 | T15 | JSON 往復・Undo/Redo | ✅ `session.test.ts` / `commands.test.ts` |
 | T16 | 物理キーボードと IME、タッチ | 🔶 キーの割り当てとガードは実装済み。e2e は Phase 2 |
 | T17 | スコアメーカー実機 | ✅ `morning.musicxml`（2026-12-08 ユーザー確認）。⏳ 連符・和声ラベル・強弱を含む `asanohikari.musicxml` は要確認 |
 | — | 和声警告 | ✅ 連続5度/8度・反行・並達・交差・間隔・導音重複・ラベル不一致（`phase3.test.ts`） |
 | — | テキスト記法 v1 | ✅ §11.4 fixture の読込・music21 照合、正規形の往復（2 fixture）、`~~` の結合、エラー位置、未対応記法の警告 |
-| T18 | 外部AIの歌詞JSON拒否 | ⏳ Phase 4 |
+| T18 | 外部AIの歌詞JSON拒否 | ✅ `phase45.test.ts`（形式・版・古い revision・未知ID・休符・タイの続き・重複・メリスマ先の不整合を拒否し曲を変えない、差分の確認、取り込みと Undo）・ブラウザ確認 |
+| — | 演奏記号・曲構造 | ✅ 記号・強弱・松葉・ペダル・文字・𝄋𝄌・反復・番括弧の XML 出力（`symbols.musicxml`・`endings.musicxml` を XSD 検証）、演奏順（反復・番括弧・D.C. al Fine・D.S. al Coda）、再生音量、テキスト往復（`phase45.test.ts`） |
 
 ## 方針
 

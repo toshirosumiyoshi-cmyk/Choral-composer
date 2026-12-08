@@ -48,12 +48,12 @@ button, select, input { font: inherit; color: inherit; }
 
 .app {
   height: 100dvh;
-  display: grid;
-  grid-template-rows: auto auto auto 1fr auto;
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
 }
-.app > * { min-width: 0; }
+.app > * { min-width: 0; flex: 0 0 auto; }
+.app > .main { flex: 1 1 0; min-height: 140px; }
 
 /* ------------------------------------------------ toolbars */
 .toolbar {
@@ -406,3 +406,42 @@ select { min-height: var(--touch); border: 1px solid var(--border); border-radiu
 .lp-bulk { min-height: 88px; font-size: 17px; resize: vertical; }
 .lp-go { min-width: 130px; font-weight: 700; background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
 .lp-plan { font-size: 12px; color: var(--fg-muted); }
+
+/* ------------------------------------------------ Phase 4/5: 記号・構造・伴奏・五線・AI 歌詞 */
+.toolbar-sym { background: var(--surface-2); }
+.toolbar-sym .grp { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.toolbar-sym select { min-height: var(--touch); }
+.tool.sym { min-width: var(--touch); font-size: 18px; font-family: "Times New Roman", serif; }
+.stack-list { font-weight: 700; color: var(--accent); }
+.tl-struct { font-weight: 700; color: var(--fg) !important; font-family: "Times New Roman", serif; }
+.tl-ending { border-left: 1.5px solid var(--fg); border-top: 1.5px solid var(--fg); padding: 0 6px 0 3px; font-size: 12px; }
+.tl-dirs {
+  display: flex; position: sticky; top: 68px; z-index: 5;
+  background: var(--surface-2); border-bottom: 1px solid var(--border);
+}
+.tl-dirs-row { position: relative; }
+.tl-dir {
+  position: absolute; top: 2px; height: 20px; line-height: 20px; white-space: nowrap;
+  font-family: "Times New Roman", serif; font-style: italic; font-weight: 700; font-size: 15px; pointer-events: none;
+}
+.tl-dir small { font-style: normal; font-weight: 400; font-size: 10px; color: var(--fg-muted); margin-left: 2px; }
+.tl-dir.is-span { border-bottom: 2px solid var(--fg-muted); overflow: hidden; font-size: 12px; }
+.tl-dir-pedal { font-style: normal; font-size: 12px; }
+.tl-dir-words { font-weight: 400; font-size: 13px; }
+.tl-dir-segno, .tl-dir-coda { font-style: normal; font-size: 18px; }
+.tl-marks { position: absolute; top: -3px; right: 3px; font-size: 12px; font-weight: 700; line-height: 1; font-family: "Times New Roman", serif; }
+.staff { border-bottom: 1px solid var(--border); background: #fff; color: #000; max-height: 34vh; display: flex; flex-direction: column; }
+.staff-bar { display: flex; align-items: center; gap: 6px; padding: 4px 12px; background: var(--surface-2); color: var(--fg); }
+.staff-body { overflow: auto; flex: 1; min-height: 120px; }
+.ai-modal { grid-template-rows: auto auto auto; overflow: auto; }
+.ai-modal section { display: grid; gap: 6px; }
+.ai-modal h3 { margin: 4px 0 0; font-size: 15px; }
+.ai-modal .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ai-modal textarea { min-height: 22vh; }
+.ai-modal textarea.short { min-height: 14vh; font-family: inherit; }
+.modal-warnings.ok { color: var(--accent); }
+@media (pointer: coarse) {
+  .tool.sm { min-height: var(--touch); min-width: var(--touch); }
+}
+.tl-dir-wedge { border-bottom: 0 !important; display: flex; align-items: center; }
+.tl-dir-wedge small { position: absolute; right: 0; top: -2px; }
