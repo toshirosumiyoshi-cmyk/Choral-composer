@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { beatLength, computeMeasures, totalLength } from '../domain/measures';
 import { eventEnd, laneEvents } from '../domain/project';
 import { add, floorTo, gt, lt, rat, roundTo, sub, toNumber, type Rational } from '../domain/rational';
-import { formatPitch, STEP_HUES } from '../domain/pitch';
+import { formatPitch, STEP_HUES, type Pitch } from '../domain/pitch';
+import type { HarmonyWarning } from '../domain/harmonyCheck';
+import { tupletEnd } from '../domain/tuplets';
 import { formatWritten, rationalToWritten, writtenToRational } from '../domain/durations';
 import { keyNameJa } from '../domain/keys';
 import type { Id, MusicEvent, Project } from '../domain/types';
@@ -13,7 +15,8 @@ import { TAP_MOVE_THRESHOLD } from './useTap';
 
 export const LANE_HEIGHT = 60;
 const HEADER_HEIGHT = 40;
-const LABEL_WIDTH = 92;
+const HARMONY_HEIGHT = 28;
+const LABEL_WIDTH = 116;
 
 interface Props {
   project: Project;
@@ -34,6 +37,12 @@ interface Props {
   onRange(laneA: Id, tA: Rational, laneB: Id, tB: Rational): void;
   onToggleMute(id: Id): void;
   onToggleSolo(id: Id): void;
+  /** 和声の任意警告（表示中のみ）。 */
+  warnings: readonly HarmonyWarning[];
+  /** 和音入力のプレビュー（カーソル位置に半透明で表示）。 */
+  chordGhost: { time: Rational; duration: Rational; notes: { laneId: Id; pitch: Pitch | null }[] } | null;
+  /** 和声ラベルの行をタップ（その時刻のラベルを編集）。 */
+  onTapHarmony(time: Rational): void;
 }
 
 type Drag =
@@ -243,6 +252,14 @@ export function Timeline(props: Props) {
   lines.push({ left: x(end), kind: 'bar' });
 
   const tieFrom = new Set(project.ties.map((t) => t.from));
+  const warned = new Set(props.warnings.flatMap((w) => w.eventIds));
+  const warnTimes = new Map<string, { time: Rational; messages: string[] }>();
+  for (const w of props.warnings) {
+    const k = `${w.time[0]}/${w.time[1]}`;
+    const cur = warnTimes.get(k) ?? { time: w.time, messages: [] };
+    cur.messages.push(w.message);
+    warnTimes.set(k, cur);
+  }
   const lyricOf = new Map(project.lyrics.filter((l) => l.verse === 1).map((l) => [l.noteId, l.text]));
   const single = editor.selection.length === 1 ? project.events[editor.selection[0]!] : undefined;
 
@@ -299,6 +316,34 @@ export function Timeline(props: Props) {
             ))}
           </div>
         </div>
+        <div className="tl-harmony" style={{ height: HARMONY_HEIGHT }}>
+          <div className="tl-corner" style={{ width: LABEL_WIDTH }}>和声</div>
+          <div
+            className="tl-harmony-row"
+            style={{ width }}
+            onClick={(e) => {
+              const r = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
+              const q = Math.max(0, (e.clientX - r.left) / pxPerQuarter);
+              const t = floorTo(rat(Math.round(q * 960), 960), editor.grid);
+              const hit = project.harmonies.find((h) => {
+                const hx = x(h.time);
+                return e.clientX - r.left >= hx - 4 && e.clientX - r.left <= hx + 48;
+              });
+              props.onTapHarmony(hit ? hit.time : t);
+            }}
+          >
+            {project.harmonies.map((h) => (
+              <span key={h.id} className="tl-harmony-label" style={{ left: x(h.time) }}>
+                {h.label}
+              </span>
+            ))}
+            {[...warnTimes.values()].map((w) => (
+              <span key={`w${w.time.join('/')}`} className="tl-warn" style={{ left: x(w.time) }} title={w.messages.join('\n')} aria-label={w.messages.join('、')}>
+                !
+              </span>
+            ))}
+          </div>
+        </div>
         <div
           className="tl-body"
           ref={body}
@@ -339,7 +384,7 @@ export function Timeline(props: Props) {
                       <div
                         key={e.id}
                         data-event-id={e.id}
-                        className={`tl-block${e.kind === 'rest' ? ' is-rest' : ''}${isSel ? ' is-selected' : ''}${isLast ? ' is-last' : ''}${drag?.kind === 'move' && isSel ? ' is-dragging' : ''}`}
+                        className={`tl-block${e.kind === 'rest' ? ' is-rest' : ''}${isSel ? ' is-selected' : ''}${isLast ? ' is-last' : ''}${drag?.kind === 'move' && isSel ? ' is-dragging' : ''}${warned.has(e.id) ? ' is-warn' : ''}`}
                         style={{ left: x(e.onset) + 1, width: w, background: bg, color: fg }}
                       >
                         <span className="tl-block-name">{e.kind === 'note' ? formatPitch(e.pitch) : '休'}</span>
@@ -358,6 +403,31 @@ export function Timeline(props: Props) {
                       </div>
                     );
                   })}
+                  {project.tuplets
+                    .filter((t) => t.laneId === lane.id)
+                    .map((t) => (
+                      <div key={t.id} className="tl-tuplet" style={{ left: x(t.onset) + 1, width: Math.max(8, x(sub(tupletEnd(t), t.onset)) - 2) }}>
+                        <span>{t.actual === 3 && t.normal === 2 ? '3' : `${t.actual}:${t.normal}`}</span>
+                      </div>
+                    ))}
+                  {project.slurs.map((sl) => {
+                    const a = project.events[sl.start];
+                    const b = project.events[sl.end];
+                    if (!a || !b || a.laneId !== lane.id) return null;
+                    const left = x(a.onset) + x(a.duration) / 2;
+                    const right = x(b.onset) + x(b.duration) / 2;
+                    return <div key={sl.id} className="tl-slur" style={{ left, width: Math.max(10, right - left) }} aria-label="スラー" />;
+                  })}
+                  {props.chordGhost && props.chordGhost.notes.some((n) => n.laneId === lane.id)
+                    ? (() => {
+                        const n = props.chordGhost.notes.find((y) => y.laneId === lane.id)!;
+                        return (
+                          <div className="tl-chord-ghost" style={{ left: x(props.chordGhost.time) + 1, width: Math.max(10, x(props.chordGhost.duration) - 2) }}>
+                            {n.pitch ? formatPitch(n.pitch) : '休'}
+                          </div>
+                        );
+                      })()
+                    : null}
                   {/* 小節線は音符の上に描き、小節をまたぐ論理音の境界を示す */}
                   {measures.map((m) => (
                     <div key={`b${m.number}`} className="tl-barline-over" style={{ left: x(m.start) }} />

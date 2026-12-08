@@ -2,7 +2,8 @@ import { computeMeasures, measureAt, totalLength } from './measures';
 import { eventEnd, laneEvents, overlaps } from './project';
 import { eq, gt, isPositive, isRational, lt } from './rational';
 import { isAlter, isStep, pitchEquals } from './pitch';
-import { SCHEMA_VERSION, type Id, type Project } from './types';
+import { MARKS, SCHEMA_VERSION, type Id, type Project } from './types';
+import { tupletProblems } from './tuplets';
 
 export type IssueSeverity = 'error' | 'warning';
 
@@ -117,8 +118,25 @@ export function validateProject(p: Project): Issue[] {
     for (const x of l.extendTo ?? []) if (!p.events[x]) err('lyric.extend', `メリスマの継続先がありません: ${x}`, { eventId: n.id });
   }
 
+  for (const t of tupletProblems(p)) err(t.code, t.message, { eventId: t.id });
+
+  for (const h of p.harmonies) {
+    if (!isRational(h.time) || lt(h.time, [0, 1]) || !lt(h.time, end)) err('harmony.time', `和声ラベルの位置が不正です: ${h.label}`);
+  }
+  for (const d of p.directions) {
+    if (!isRational(d.time) || lt(d.time, [0, 1]) || !lt(d.time, end)) err('direction.time', `強弱記号の位置が不正です: ${d.value}`);
+    if (d.target !== 'all' && !laneIds.has(d.target)) err('direction.target', `強弱記号の対象レーンがありません: ${d.target}`);
+    if (!DYNAMICS.includes(d.value)) err('direction.value', `未対応の強弱記号です: ${d.value}`);
+  }
+  for (const e of Object.values(p.events)) {
+    if (e.kind === 'note' && e.marks?.some((m) => !MARKS.includes(m))) err('event.mark', '未対応の記号があります', { eventId: e.id });
+  }
+
   return issues;
 }
+
+/** MusicXML の dynamics 要素として出力できる強弱。 */
+export const DYNAMICS: readonly string[] = ['ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff', 'sf', 'sfz', 'sffz', 'fp', 'sfp', 'rfz', 'fz'];
 
 export function assertValid(p: Project): void {
   const errors = validateProject(p).filter((i) => i.severity === 'error');

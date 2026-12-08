@@ -6,8 +6,17 @@ import { computeMeasures, totalLength } from '../domain/measures';
 import { eventEnd, eventsOverlapping, laneEvents, newId } from '../domain/project';
 import { add, eq, gt, isPositive, le, lt, sub, ZERO, type Rational } from '../domain/rational';
 import { pitchEquals, transposeOctave, withAlter, type Alter, type Pitch } from '../domain/pitch';
-import type { Id, KeySignature, MeasureDef, MusicEvent, NoteEvent, Project, RestEvent } from '../domain/types';
+import type { Id, KeySignature, MeasureDef, Meter, MusicEvent, NoteEvent, Project, RestEvent } from '../domain/types';
+import { isNotatable } from '../domain/durations';
+import { toWrittenLength, tupletEnd, tupletProblems, tupletsOverlapping } from '../domain/tuplets';
 import { fail, type CommandResult } from './result';
+
+const TUPLET_LOCKED = '連符の中の音は分割・結合・伸縮できません（連符を解除してから操作してください）';
+
+/** 連符に属する音か。 */
+export function inTuplet(e: MusicEvent | undefined): boolean {
+  return !!e?.tupletIds?.length;
+}
 
 // ---------------------------------------------------------------- helpers
 
@@ -80,8 +89,15 @@ export function insertEvent(p: Project, spec: InsertSpec): CommandResult<{ id: I
       ),
   );
   if (hit.length > 0) return fail('occupied', '置く場所に既存の音・休符があります');
+  // 連符の区間：完全に内側なら連符の音として置く。はみ出しは拒否
+  const tps = tupletsOverlapping(p, spec.laneId, spec.onset, end);
+  const tp = tps[0];
+  if (tps.length > 1 || (tp && (lt(spec.onset, tp.onset) || gt(end, tupletEnd(tp)))))
+    return fail('tuplet.outside', '連符の区間をまたいで音は置けません');
+  if (tp && !isNotatable(toWrittenLength(tp, spec.duration))) return fail('tuplet.notatable', '連符の中で記譜できない長さです');
   const id = spec.id ?? newId(spec.pitch ? 'n' : 'r');
   if (p.events[id]) return fail('id', `IDが重複しています: ${id}`);
+  const tupletIds = tp ? { tupletIds: [tp.id] } : {};
   const ev: MusicEvent = spec.pitch
     ? {
         id,
@@ -91,8 +107,9 @@ export function insertEvent(p: Project, spec: InsertSpec): CommandResult<{ id: I
         kind: 'note',
         pitch: spec.pitch,
         ...(spec.chordGroupId ? { chordGroupId: spec.chordGroupId } : {}),
+        ...tupletIds,
       }
-    : { id, laneId: spec.laneId, onset: spec.onset, duration: spec.duration, kind: 'rest' };
+    : { id, laneId: spec.laneId, onset: spec.onset, duration: spec.duration, kind: 'rest', ...tupletIds };
   const grown = ensureLength(p, end);
   return { ok: true, project: withEvents(grown, { ...grown.events, [id]: ev }), id };
 }
@@ -175,7 +192,14 @@ export function toRest(p: Project, ids: readonly Id[]): CommandResult {
   const cleaned = removeEventsRaw(p, new Set(notes.filter((e) => e.kind === 'note').map((e) => e.id)));
   const events = { ...cleaned.events };
   for (const e of notes) {
-    events[e.id] = { id: e.id, laneId: e.laneId, onset: e.onset, duration: e.duration, kind: 'rest' };
+    events[e.id] = {
+      id: e.id,
+      laneId: e.laneId,
+      onset: e.onset,
+      duration: e.duration,
+      kind: 'rest',
+      ...(e.tupletIds ? { tupletIds: e.tupletIds } : {}),
+    };
   }
   return { ok: true, project: withEvents(cleaned, events) };
 }
@@ -209,6 +233,7 @@ export function splitEvent(p: Project, id: Id, at: Rational): CommandResult<{ fi
   const e = p.events[id];
   if (!e) return fail('missing', `イベントがありません: ${id}`);
   if (!(gt(at, e.onset) && lt(at, eventEnd(e)))) return fail('split.edge', '端点では分割できません');
+  if (inTuplet(e)) return fail('tuplet.locked', TUPLET_LOCKED);
   if (e.kind === 'note' && e.chordGroupId) return fail('split.chord', '重音の分割は未対応です（Phase 4）');
   const secondId = newId(e.kind === 'note' ? 'n' : 'r');
   const { written: _w, ...base } = e;
@@ -240,6 +265,7 @@ export function mergeEvents(p: Project, firstId: Id, secondId: Id, opts: MergeOp
   const b = p.events[secondId];
   if (!a || !b) return fail('missing', '結合する対象がありません');
   if (a.laneId !== b.laneId) return fail('merge.lane', '同じレーンの音に限ります');
+  if (inTuplet(a) || inTuplet(b)) return fail('tuplet.locked', TUPLET_LOCKED);
   if (!eq(eventEnd(a), b.onset)) return fail('merge.adjacent', '時間的に隣接した音に限ります');
   if (a.kind !== b.kind) return fail('merge.kind', '音符と休符は結合できません');
   if (a.kind === 'note' && b.kind === 'note' && !pitchEquals(a.pitch, b.pitch))
@@ -294,6 +320,9 @@ export function resizeEvent(p: Project, id: Id, duration: Rational): CommandResu
   if (!e) return fail('missing', `イベントがありません: ${id}`);
   if (!isPositive(duration)) return fail('duration', '長さが0以下です');
   if (eq(duration, e.duration)) return { ok: true, project: p };
+  if (inTuplet(e)) return fail('tuplet.locked', TUPLET_LOCKED);
+  if (tupletsOverlapping(p, e.laneId, e.onset, add(e.onset, duration)).length > 0)
+    return fail('tuplet.collision', '連符の区間には伸ばせません');
   const end = add(e.onset, duration);
   if (gt(duration, e.duration)) {
     const hit = eventsOverlapping(p, e.laneId, eventEnd(e), end, new Set([id]));
@@ -335,6 +364,82 @@ export function setKeyFrom(p: Project, measureNumber: number, key: KeySignature)
     defs[i + 1] = nrest;
   }
   return { ok: true, project: { ...p, measures: defs } };
+}
+
+function sameMeter(a: Meter | undefined, b: Meter | undefined): boolean {
+  return !!a && !!b && a.beats === b.beats && a.beatType === b.beatType;
+}
+
+export interface MeterOptions {
+  /** 小節線をまたぐ音が生じても変更する（タイで書かれる）。 */
+  force?: boolean;
+}
+
+/**
+ * 第 n 小節から拍子を変える（小節境界のみ）。音は絶対時刻を保ち、削除しない。
+ * 新たに小節線をまたぐ音があれば確認を求める。連符が小節線をまたぐ場合は拒否。
+ */
+export function setMeterFrom(p: Project, measureNumber: number, meter: Meter, opts: MeterOptions = {}): CommandResult<{ crossing: number }> {
+  const i = measureNumber - 1;
+  if (i < 0 || i >= p.measures.length) return fail('measure', '小節がありません');
+  if (!Number.isInteger(meter.beats) || meter.beats < 1 || meter.beats > 32) return fail('meter', '拍子の分子は 1〜32 で指定してください');
+  if (i === 0 && p.measures[0]!.length) return fail('meter.pickup', '弱起の小節の拍子は変えられません（第2小節以降で変更してください）');
+  const before = computeMeasures(p);
+  const prev = i > 0 ? before[i - 1]!.meter : undefined;
+  const defs = [...p.measures];
+  const { meter: _m, ...rest } = defs[i]!;
+  void _m;
+  defs[i] = sameMeter(prev, meter) ? rest : { ...rest, meter };
+  const next = defs[i + 1];
+  if (next?.meter && sameMeter(next.meter, meter)) {
+    const { meter: _n, ...nrest } = next;
+    void _n;
+    defs[i + 1] = nrest;
+  }
+  let proj: Project = { ...p, measures: defs };
+  // 音が曲末からはみ出さないよう小節を足す
+  const lastEnd = Object.values(p.events).reduce<Rational>((m, e) => (gt(eventEnd(e), m) ? eventEnd(e) : m), ZERO);
+  proj = ensureLength(proj, lastEnd);
+  const after = computeMeasures(proj);
+  const crosses = (ms: typeof after, e: MusicEvent) => ms.some((m) => gt(m.start, e.onset) && lt(m.start, eventEnd(e)));
+  const crossing = Object.values(p.events).filter((e) => crosses(after, e) && !crosses(before, e)).length;
+  const tps = tupletProblems(proj).filter((x) => x.code === 'tuplet.barline');
+  if (tps.length > 0) return fail('meter.tuplet', '拍子を変えると連符が小節線をまたぎます。先に連符を解除してください');
+  if (crossing > 0 && !opts.force)
+    return fail('meter.crossing', `${crossing}個の音が新しい小節線をまたぎます（消さずにタイで書かれます）。変更しますか？`, true);
+  return { ok: true, project: proj, crossing, ...(crossing > 0 ? { notes: [`${crossing}個の音が小節線をまたぎます（タイで出力）`] } : {}) };
+}
+
+// ---------------------------------------------------------------- slurs
+
+/** スラー：開始音〜終了音（同じレーン、異なる音高も可）。 */
+export function addSlur(p: Project, startId: Id, endId: Id): CommandResult<{ id: Id }> {
+  const a = getNote(p, startId);
+  const b = getNote(p, endId);
+  if (!a || !b) return fail('slur.kind', 'スラーの端は音符にしてください');
+  if (a.laneId !== b.laneId) return fail('slur.lane', '同じ声部の音を選んでください');
+  if (!lt(a.onset, b.onset)) return fail('slur.order', 'スラーには2つ以上の音が必要です');
+  const overlapping = p.slurs.filter((s) => {
+    const x = p.events[s.start];
+    const y = p.events[s.end];
+    return x && y && x.laneId === a.laneId && lt(x.onset, eventEnd(b)) && lt(a.onset, eventEnd(y));
+  });
+  if (overlapping.length > 0) return fail('slur.overlap', 'その範囲にはすでにスラーがあります');
+  const id = newId('sl');
+  return { ok: true, project: { ...p, slurs: [...p.slurs, { id, start: startId, end: endId }] }, id };
+}
+
+/** 指定した音に関わる（またはその範囲に含む）スラーを外す。 */
+export function removeSlursTouching(p: Project, ids: readonly Id[]): CommandResult {
+  const evs = ids.map((id) => p.events[id]).filter((e): e is MusicEvent => !!e);
+  const hit = p.slurs.filter((s) => {
+    const x = p.events[s.start];
+    const y = p.events[s.end];
+    return x && y && evs.some((e) => e.laneId === x.laneId && !lt(e.onset, x.onset) && !gt(e.onset, y.onset));
+  });
+  if (hit.length === 0) return fail('slur.missing', 'スラーがありません');
+  const drop = new Set(hit);
+  return { ok: true, project: { ...p, slurs: p.slurs.filter((s) => !drop.has(s)) }, notes: [`スラーを${hit.length}個外しました`] };
 }
 
 /** 初期テンポ（四分音符BPM）。 */

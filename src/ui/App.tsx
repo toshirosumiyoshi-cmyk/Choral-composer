@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createProject } from '../domain/project';
+import { computeMeasures, measureAt } from '../domain/measures';
 import { rat, toNumber, type Rational } from '../domain/rational';
 import type { Pitch } from '../domain/pitch';
 import { keyNameJa } from '../domain/keys';
@@ -13,7 +14,24 @@ import { deserializeProject, serializeProject } from '../storage/json';
 import { ExportError, exportMusicXml } from '../musicxml/export';
 import { Timeline } from './Timeline';
 import { PitchPanel } from './PitchPanel';
+import { ChordPanel } from './ChordPanel';
+import { TextDialog } from './TextDialog';
 import { mapKey } from './keyboard';
+import { writtenToRational } from '../domain/durations';
+import type { Meter } from '../domain/types';
+
+const METERS: Meter[] = [
+  { beats: 2, beatType: 4 },
+  { beats: 3, beatType: 4 },
+  { beats: 4, beatType: 4 },
+  { beats: 5, beatType: 4 },
+  { beats: 2, beatType: 2 },
+  { beats: 3, beatType: 2 },
+  { beats: 3, beatType: 8 },
+  { beats: 6, beatType: 8 },
+  { beats: 9, beatType: 8 },
+  { beats: 12, beatType: 8 },
+];
 
 type Action = (s: S.Session, force: boolean) => S.ActionResult;
 
@@ -56,6 +74,7 @@ export function App() {
   const [speed, setSpeed] = useState(1);
   const [muted, setMuted] = useState<Set<Id>>(new Set());
   const [solo, setSolo] = useState<Set<Id>>(new Set());
+  const [textOpen, setTextOpen] = useState(false);
   const ref = useRef(session);
   ref.current = session;
   const fileInput = useRef<HTMLInputElement>(null);
@@ -202,6 +221,36 @@ export function App() {
   const ctxTime = S.contextTime(session);
   const keySig = S.keyAt(project, ctxTime);
   const scale = S.inputScale(session, ctxTime);
+  const meterHere = (() => {
+    const ms = computeMeasures(project);
+    return (measureAt(ms, ctxTime) ?? ms[ms.length - 1]!).meter;
+  })();
+  const warnings = useMemo(() => S.harmonyWarnings(session), [session]);
+  const chordPv = useMemo(() => (editor.mode === 'chord' ? S.chordPreview(session) : null), [session, editor.mode]);
+  const chordGhost = (() => {
+    if (!chordPv || !editor.cursor) return null;
+    const cand = chordPv.candidates[Math.min(editor.chordCandidate, chordPv.candidates.length - 1)];
+    if (!cand) return null;
+    return {
+      time: editor.cursor.time,
+      duration: writtenToRational(editor.inputDuration),
+      notes: chordPv.laneIds.map((laneId, i) => ({ laneId, pitch: cand.pitches[i] ?? null })),
+    };
+  })();
+
+  const askTuplet = () => {
+    const v = window.prompt('連符の比率を「数:基準の数」で入力（例 5:4 は 5連符、2:3 は2連符）', '5:4');
+    if (!v) return;
+    const m = /^\s*(\d+)\s*[:：]\s*(\d+)\s*$/.exec(v);
+    if (!m) return setMessage('「5:4」の形で入力してください');
+    run((s) => S.tupletAction(s, Number(m[1]), Number(m[2])));
+  };
+  const editHarmony = (time: Rational) => {
+    const cur = project.harmonies.find((h) => h.time[0] === time[0] && h.time[1] === time[1]);
+    const v = window.prompt('和声ラベル（例：Ⅴ₇、Ⅰ¹）。空にすると削除します', cur?.label ?? '');
+    if (v === null) return;
+    run((s) => S.setHarmonyLabelAt(s, time, v));
+  };
 
   const importJson = async (file: File) => {
     try {
@@ -251,6 +300,7 @@ export function App() {
           }}
         />
         <button type="button" className="tool" onClick={exportXml}>XML出力</button>
+        <button type="button" className="tool" onClick={() => setTextOpen(true)}>テキスト</button>
         <span className="sep" />
         <button type="button" className="tool" disabled={!canUndo(session.history)} onClick={() => run((s) => S.undo(s))}>↶ 戻す</button>
         <button type="button" className="tool" disabled={!canRedo(session.history)} onClick={() => run((s) => S.redo(s))}>↷ やり直す</button>
@@ -291,13 +341,13 @@ export function App() {
             [
               ['melody', '旋律'],
               ['satb', '四声'],
+              ['chord', '和音'],
             ] as const
           ).map(([m, label]) => (
             <button key={m} type="button" role="radio" aria-checked={editor.mode === m} className={`chip${editor.mode === m ? ' is-on' : ''}`} onClick={() => run((s) => S.setMode(s, m))}>
               {label}
             </button>
           ))}
-          <button type="button" className="chip" disabled title="Phase 3 で実装">和音</button>
         </div>
         <span className="sep" />
         <span className="lbl">入力音価</span>
@@ -360,6 +410,22 @@ export function App() {
             <option key={i} value={i}>{keyNameJa(k)}</option>
           ))}
         </select>
+        <span className="lbl">拍子</span>
+        <select
+          value={METERS.findIndex((m) => m.beats === meterHere.beats && m.beatType === meterHere.beatType)}
+          onChange={(e) => {
+            const m = METERS[Number(e.target.value)];
+            if (m) run((s, f) => S.setMeterHere(s, m, f));
+          }}
+          aria-label="拍子（この小節から）"
+        >
+          {METERS.findIndex((m) => m.beats === meterHere.beats && m.beatType === meterHere.beatType) < 0 ? (
+            <option value={-1}>{`${meterHere.beats}/${meterHere.beatType}`}</option>
+          ) : null}
+          {METERS.map((m, i) => (
+            <option key={i} value={i}>{`${m.beats}/${m.beatType}`}</option>
+          ))}
+        </select>
       </div>
 
       <div className="toolbar toolbar-3">
@@ -373,8 +439,17 @@ export function App() {
         <button type="button" className="tool" onClick={() => run((s) => S.splitSelection(s))}>✂ 分割</button>
         <button type="button" className="tool" onClick={() => run((s, f) => S.mergeWithNext(s, f))}>結合</button>
         <button type="button" className="tool" onClick={() => run((s) => S.tieWithNext(s))}>タイ</button>
+        <button type="button" className="tool" onClick={() => run((s) => S.toggleSlur(s))}>スラー</button>
+        <button type="button" className="tool" onClick={() => run((s) => S.tupletAction(s, 3))}>3連</button>
+        <button type="button" className="tool" onClick={askTuplet}>連符…</button>
+        <button type="button" className="tool" onClick={() => run((s) => S.removeTupletHere(s))}>連符解除</button>
         <button type="button" className="tool" onClick={() => run((s) => S.fillSelectionLaneWithRests(s))}>空欄→休符</button>
         <button type="button" className="tool danger" onClick={() => run((s) => S.deleteSelection(s))}>削除</button>
+        <span className="sep" />
+        <label className="toggle">
+          <input type="checkbox" checked={editor.harmonyCheck} onChange={(e) => run((s) => S.setHarmonyCheck(s, e.target.checked))} />
+          和声チェック{editor.harmonyCheck ? `（${warnings.length}件）` : ''}
+        </label>
         <span className="message" role="status" aria-live="polite">{message}</span>
       </div>
 
@@ -396,9 +471,37 @@ export function App() {
           onRange={(la, ta, lb, tb) => run((s) => S.setRange(s, S.rangeFrom(s, la, ta, lb, tb)))}
           onToggleMute={(id) => setMuted((m) => toggleSet(m, id))}
           onToggleSolo={(id) => setSolo((m) => toggleSet(m, id))}
+          warnings={warnings}
+          chordGhost={chordGhost}
+          onTapHarmony={editHarmony}
         />
       </main>
 
+      {textOpen ? (
+        <TextDialog
+          project={project}
+          onClose={() => setTextOpen(false)}
+          onImport={(p, w) => {
+            run((s) => ({ ...S.importNotation(s, p), message: `テキストを読み込みました（元に戻すで戻せます）${w.length ? `／未対応 ${w.length} 件は読み込んでいません` : ''}` }));
+            setTextOpen(false);
+          }}
+        />
+      ) : null}
+
+      {editor.mode === 'chord' && chordPv ? (
+        <ChordPanel
+          editor={editor}
+          preview={chordPv}
+          onChord={(patch) => run((s) => S.setChord(s, patch))}
+          onAssign={(v, a) => run((s) => S.setChordAssign(s, v, a))}
+          onCandidate={(n) => run((s) => S.setChordCandidate(s, n))}
+          onPlace={() => run((s, f) => S.placeChordAtCursor(s, f))}
+          onListen={() => {
+            const c = chordPv.candidates[Math.min(editor.chordCandidate, chordPv.candidates.length - 1)];
+            if (c) playPitches(c.pitches.filter((x): x is Pitch => !!x));
+          }}
+        />
+      ) : (
       <PitchPanel
         lanes={project.lanes}
         targetLaneId={editor.targetLaneId}
@@ -418,6 +521,7 @@ export function App() {
         collapsed={panelCollapsed}
         onToggle={() => setPanelCollapsed((c) => !c)}
       />
+      )}
     </div>
   );
 }

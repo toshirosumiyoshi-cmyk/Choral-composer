@@ -53,6 +53,9 @@ export function createProject(opts: NewProjectOptions = {}): Project {
     ties: [],
     slurs: [],
     lyrics: [],
+    tuplets: [],
+    harmonies: [],
+    directions: [],
   };
 }
 

@@ -1,4 +1,4 @@
-# データモデル（schemaVersion 1）
+# データモデル（schemaVersion 2）
 
 定義の正本は [src/domain/types.ts](../src/domain/types.ts)。ここでは不変条件と設計判断をまとめる。
 
@@ -26,6 +26,10 @@
 | `ties` | 方向付き辺 `{from, to, auto?}`。`auto` は変換器が作る記譜用タイ |
 | `slurs` | `{id, start, end}` 音符ID |
 | `lyrics` | `{verse, noteId, text, syllabic, extendTo?}`。音符IDに付属するので音符と一緒に動く |
+| `tuplets`（v2） | `{id, laneId, onset, duration, actual, normal}`。枠の実長が `duration`、中の音は書かれた長さ × normal/actual で鳴る。所属する音は `tupletIds` を持つ |
+| `harmonies`（v2） | `{id, time, label, chord?}`。`chord`（度数・七・転回形・和音種・適用先・借用）は和音入力で付く構造化情報。手入力のラベルは `label` のみ |
+| `directions`（v2） | 強弱記号 `{id, time, kind:'dynamics', value, target}`。`target` は `'all'` かレーンID |
+| `NoteEvent.marks`（v2） | アーティキュレーション：accent / staccato / tenuto / marcato / fermata / breath |
 
 ## 不変条件（`validateProject` が検査）
 
@@ -35,11 +39,15 @@
 4. タイは同じレーン・時間的に隣接・同じ綴りの音符同士。
 5. 歌詞は音符にのみ付き、タイの継続音には付かない。同じ音・同じ番に重複しない。
 6. 第1小節は拍子と調を持つ。
+7. 連符（v2）：比は 1..32、入れ子なし、1小節に収まり、同じレーンで重ならない。`tupletIds` の参照先が存在し、所属する音は枠の中にあり、枠の中の音は必ず所属している。書かれた長さが記譜できること。
+8. 和声ラベル・強弱記号の時刻は曲の範囲内。強弱の値は既定の一覧（ppp〜fff、sf・sfz・fp など。`DYNAMICS`）、`target` は `'all'` か存在するレーン。
 
 ## 保存形式
 
 ```json
-{ "format": "choral-composer", "schemaVersion": 1, "savedAt": "…", "project": { … } }
+{ "format": "choral-composer", "schemaVersion": 2, "savedAt": "…", "project": { … } }
 ```
+
+v1 → v2 の移行は `tuplets`・`harmonies`・`directions` に空配列を補うだけ（既存データは変えない）。
 
 読み込みは「移行（`MIGRATIONS`）→ 構造チェック → `validateProject`」。失敗時は例外を投げ、現在のデータは変更しない。

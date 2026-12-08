@@ -107,9 +107,44 @@ def check_morning() -> None:
     print("music21 OK  morning.musicxml" if not failures else "music21 NG")
 
 
+def check_asanohikari() -> None:
+    """テキスト記法から読み込んだ仕様 §11.4「朝の光」（連符・強弱・和声ラベル・記号）。"""
+    import music21 as m21
+
+    before = len(failures)
+    s = m21.converter.parse(str(OUT / "asanohikari.musicxml"))
+    sop = list(s.parts)[0]
+    m2 = [n for n in sop.measure(2).flatten().notes]
+    got = [(n.pitch.nameWithOctave, Fraction(n.offset), Fraction(n.quarterLength)) for n in m2]
+    want = [
+        ("G4", Fraction(0), Fraction(1, 3)),
+        ("A4", Fraction(1, 3), Fraction(1, 3)),
+        ("B4", Fraction(2, 3), Fraction(1, 3)),
+        ("C5", Fraction(1), Fraction(3, 2)),
+        ("D5", Fraction(5, 2), Fraction(1, 2)),
+        ("E5", Fraction(3), Fraction(1)),
+    ]
+    check(got == want, f"ソプラノ第2小節（三連符）: {got}")
+    tup = m2[0].duration.tuplets
+    check(len(tup) == 1 and tup[0].numberNotesActual == 3 and tup[0].numberNotesNormal == 2, f"三連符の比率: {tup}")
+    check(any(isinstance(a, m21.articulations.Accent) for a in m2[5].articulations), "アクセント")
+    m3 = [n for n in sop.measure(3).flatten().notes]
+    check(any(isinstance(e, m21.expressions.Fermata) for e in m3[2].expressions), "フェルマータ")
+    dyn = [d.value for d in sop.flatten().getElementsByClass(m21.dynamics.Dynamic)]
+    check(dyn == ["p", "mf"], f"強弱: {dyn}")
+    words = [w.content for w in sop.flatten().getElementsByClass(m21.expressions.TextExpression)]
+    check(words == ["Ⅰ", "Ⅳ", "Ⅰ"], f"和声ラベル: {words}")
+    lyr2 = [l.text for n in m2 for l in n.lyrics if l.number == 2]
+    check(lyr2 == ["Glo", "ry", "to", "the", "light"], f"2番歌詞: {lyr2}")
+    alto = list(s.parts)[1]
+    check(len(alto.flatten().getElementsByClass(m21.dynamics.Dynamic)) == 2, "強弱は全パートに出る")
+    print("music21 OK  asanohikari.musicxml" if len(failures) == before else "music21 NG  asanohikari.musicxml")
+
+
 def main() -> int:
     validate_all(load_schema())
     check_morning()
+    check_asanohikari()
     if failures:
         print("\n".join("NG: " + f for f in failures))
         return 1

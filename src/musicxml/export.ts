@@ -13,8 +13,9 @@ import { computeMeasures, type MeasureInfo } from '../domain/measures';
 import { eventEnd, laneEvents } from '../domain/project';
 import { add, div, eq, gt, lcm, lt, max, min, sub, type Rational } from '../domain/rational';
 import type { Alter, Pitch } from '../domain/pitch';
-import type { ClefKind, Id, Lane, Lyric, MusicEvent, NoteEvent, Part, Project, WrittenDuration } from '../domain/types';
+import type { ClefKind, Id, Lane, Lyric, Mark, MusicEvent, NoteEvent, Part, Project, TupletGroup, WrittenDuration } from '../domain/types';
 import { validateProject } from '../domain/validate';
+import { notateInTuplet, toActualLength, toWrittenLength, tupletEnd } from '../domain/tuplets';
 
 export interface ExportOptions {
   /** 空欄を休符として出力する（false なら空欄があるとエラー）。 */
@@ -50,7 +51,12 @@ export interface ExportResult {
 
 interface Piece {
   kind: 'note' | 'rest' | 'measureRest';
+  /** 小節内でのこの断片の開始時刻（絶対）。 */
+  at: Rational;
   duration: Rational;
+  tuplet?: TupletGroup;
+  tupletStart?: boolean;
+  tupletStop?: boolean;
   written?: WrittenDuration;
   pitches: Pitch[]; // 重音は複数
   event?: MusicEvent; // 元イベント（空欄の休符は undefined）
@@ -94,16 +100,19 @@ function buildLaneMeasure(
   problems: ExportProblem[],
   counters: { blanks: number },
   laneActive: boolean,
+  tuplets: readonly TupletGroup[],
 ): Piece[] {
   const mStart = m.start;
   const mEnd = add(m.start, m.length);
   const inMeasure = events.filter((e) => lt(e.onset, mEnd) && gt(eventEnd(e), mStart));
-  if (inMeasure.length === 0) {
+  const mTuplets = tuplets.filter((t) => lt(t.onset, mEnd) && gt(tupletEnd(t), mStart));
+  if (inMeasure.length === 0 && mTuplets.length === 0) {
     if (laneActive && !fillBlanks) {
       problems.push({ code: 'blank', message: `${lane.name} の第${m.number}小節が空欄です`, laneId: lane.id, measure: m.number });
     } else if (laneActive) counters.blanks++;
-    return [{ kind: 'measureRest', duration: m.length, pitches: [], chordEvents: [], firstOfEvent: true, lastOfEvent: true, tieStart: false, tieStop: false }];
+    return [{ kind: 'measureRest' as const, at: mStart, duration: m.length, pitches: [], chordEvents: [], firstOfEvent: true, lastOfEvent: true, tieStart: false, tieStop: false }];
   }
+  const tupletById = new Map(mTuplets.map((t) => [t.id, t]));
   // 重音グループをまとめる
   const groups: MusicEvent[][] = [];
   for (const e of inMeasure) {
@@ -129,13 +138,23 @@ function buildLaneMeasure(
       return;
     }
     counters.blanks++;
-    const ws = notate(sub(to, from));
-    if (!ws) {
-      problems.push({ code: 'notatable', message: `${lane.name} 第${m.number}小節の空欄の長さを記譜できません`, laneId: lane.id, measure: m.number });
-      return;
+    // 連符の区間ごとに分けて記譜する
+    let c = from;
+    while (lt(c, to)) {
+      const tp = mTuplets.find((t) => !lt(c, t.onset) && lt(c, tupletEnd(t)));
+      const nextStart = mTuplets.map((t) => t.onset).filter((s) => gt(s, c) && lt(s, to)).sort((a, b) => (lt(a, b) ? -1 : 1))[0];
+      const segEnd = tp ? min(to, tupletEnd(tp)) : (nextStart ?? to);
+      const ws = tp ? notateInTuplet(tp, c, segEnd) : notate(sub(segEnd, c));
+      if (!ws) {
+        problems.push({ code: 'notatable', message: `${lane.name} 第${m.number}小節の空欄の長さを記譜できません`, laneId: lane.id, measure: m.number });
+        return;
+      }
+      for (const w of ws) {
+        const d = tp ? toActualLength(tp, writtenRational(w)) : writtenRational(w);
+        pieces.push({ kind: 'rest', at: c, duration: d, written: w, ...(tp ? { tuplet: tp } : {}), pitches: [], chordEvents: [], firstOfEvent: true, lastOfEvent: true, tieStart: false, tieStop: false });
+        c = add(c, d);
+      }
     }
-    for (const w of ws)
-      pieces.push({ kind: 'rest', duration: writtenRational(w), written: w, pitches: [], chordEvents: [], firstOfEvent: true, lastOfEvent: true, tieStart: false, tieStop: false });
   };
 
   for (const g of groups) {
@@ -143,27 +162,32 @@ function buildLaneMeasure(
     const segStart = max(e.onset, mStart);
     const segEnd = min(eventEnd(e), mEnd);
     if (lt(cursor, segStart)) pushBlank(cursor, segStart);
-    const ws = notate(sub(segEnd, segStart));
+    const tp = e.tupletIds?.[0] ? tupletById.get(e.tupletIds[0]) : undefined;
+    const ws = tp ? notate(toWrittenLength(tp, sub(segEnd, segStart))) : notate(sub(segEnd, segStart));
     if (!ws) {
-      problems.push({ code: 'notatable', message: `${lane.name} 第${m.number}小節：記譜できない長さの音があります（連符は Phase 3）`, laneId: lane.id, measure: m.number, eventId: e.id });
+      problems.push({ code: 'notatable', message: `${lane.name} 第${m.number}小節：記譜できない長さの音があります（連符にしてください）`, laneId: lane.id, measure: m.number, eventId: e.id });
       cursor = segEnd;
       continue;
     }
     const startsHere = eq(segStart, e.onset);
     const endsHere = eq(segEnd, eventEnd(e));
     // 休符が小節全体を占める → 全小節休符
-    if (e.kind === 'rest' && eq(segStart, mStart) && eq(segEnd, mEnd) && inMeasure.length === 1) {
-      pieces.push({ kind: 'measureRest', duration: m.length, pitches: [], event: e, chordEvents: [], firstOfEvent: startsHere, lastOfEvent: endsHere, tieStart: false, tieStop: false });
+    if (!tp && e.kind === 'rest' && eq(segStart, mStart) && eq(segEnd, mEnd) && inMeasure.length === 1 && mTuplets.length === 0) {
+      pieces.push({ kind: 'measureRest', at: mStart, duration: m.length, pitches: [], event: e, chordEvents: [], firstOfEvent: startsHere, lastOfEvent: endsHere, tieStart: false, tieStop: false });
       cursor = segEnd;
       continue;
     }
+    let at = segStart;
     ws.forEach((w, i) => {
       const first = startsHere && i === 0;
       const last = endsHere && i === ws.length - 1;
       const isNote = e.kind === 'note';
+      const d = tp ? toActualLength(tp, writtenRational(w)) : writtenRational(w);
       pieces.push({
         kind: isNote ? 'note' : 'rest',
-        duration: writtenRational(w),
+        at,
+        duration: d,
+        ...(tp ? { tuplet: tp } : {}),
         written: w,
         pitches: isNote ? (g as NoteEvent[]).map((n) => n.pitch) : [],
         event: e,
@@ -174,10 +198,19 @@ function buildLaneMeasure(
         tieStop: isNote && (!first || (startsHere && i === 0 && tiedTo.has(e.id))),
         tieStart: isNote && (!last || (endsHere && i === ws.length - 1 && tiedFrom.has(e.id))),
       });
+      at = add(at, d);
     });
     cursor = segEnd;
   }
   if (lt(cursor, mEnd)) pushBlank(cursor, mEnd);
+  // 連符の括弧：各連符の最初と最後の断片
+  for (const t of mTuplets) {
+    const ps = pieces.filter((x) => x.tuplet?.id === t.id);
+    if (ps.length > 0) {
+      ps[0]!.tupletStart = true;
+      ps[ps.length - 1]!.tupletStop = true;
+    }
+  }
   return pieces;
 }
 
@@ -227,10 +260,11 @@ export function exportMusicXml(project: Project, opts: ExportOptions = {}): Expo
   for (const lane of project.lanes) {
     const evs = laneEvents(project, lane.id);
     // 何も入っていないレーンは「活動していない」→ 全小節休符で埋め、空欄扱いしない
-    const active = evs.length > 0;
+    const laneTuplets = project.tuplets.filter((t) => t.laneId === lane.id);
+    const active = evs.length > 0 || laneTuplets.length > 0;
     built.set(
       lane.id,
-      measures.map((m) => buildLaneMeasure(lane, m, evs, tiedFrom, tiedTo, fillBlanks, problems, counters, active)),
+      measures.map((m) => buildLaneMeasure(lane, m, evs, tiedFrom, tiedTo, fillBlanks, problems, counters, active, laneTuplets)),
     );
   }
   if (problems.length > 0) throw new ExportError(problems);
@@ -300,13 +334,29 @@ export function exportMusicXml(project: Project, opts: ExportOptions = {}): Expo
       w(`    <measure number="${num}"${m.isPickup ? ' implicit="yes"' : ''}>`);
       writeAttributes(w, part, lanes, m, mi === 0, divisions);
       if (partIndex === 0) writeMeasureDirections(w, project, m, mi === 0);
+      // 時点の指示（強弱・和声ラベル）は最初のレーンの音の流れに差し込む
+      const mEnd = add(m.start, m.length);
+      const pending = pointDirections(project, part, partIndex === 0, lanes)
+        .filter((d) => !lt(d.time, m.start) && lt(d.time, mEnd))
+        .sort((a, b) => (lt(a.time, b.time) ? -1 : gt(a.time, b.time) ? 1 : 0));
+      const flush = (pos: Rational, upTo: Rational | null) => {
+        while (pending.length > 0 && (upTo === null || !gt(pending[0]!.time, upTo))) {
+          const d = pending.shift()!;
+          const off = toDivisions(sub(d.time, pos), divisions);
+          w(`      ${d.xml(off !== 0 ? `<offset>${off}</offset>` : '')}`);
+        }
+      };
       // 臨時記号の表示状態（譜表ごと、小節ごとにリセット）
       const accState = new Map<number, Map<string, number>>();
       lanes.forEach((lane, li) => {
         const pieces = built.get(lane.id)![mi]!;
         const state = accState.get(lane.staff) ?? new Map<string, number>();
         accState.set(lane.staff, state);
-        for (const pc of pieces) writePiece(w, pc, lane, part, m, divisions, state, lyricsByNote, extendInfo, slurNumbers, project);
+        for (const pc of pieces) {
+          if (li === 0) flush(pc.at, pc.at);
+          writePiece(w, pc, lane, part, m, divisions, state, lyricsByNote, extendInfo, slurNumbers, project);
+        }
+        if (li === 0) flush(mEnd, null);
         if (li < lanes.length - 1) w(`      <backup><duration>${toDivisions(m.length, divisions)}</duration></backup>`);
       });
       if (mi === measures.length - 1) w('      <barline location="right"><bar-style>light-heavy</bar-style></barline>');
@@ -344,6 +394,56 @@ function writeMeasureDirections(w: (s: string) => void, p: Project, m: MeasureIn
     );
 }
 
+interface PointDirection {
+  time: Rational;
+  /** offset 要素（空文字可）を受け取って direction 要素を返す。 */
+  xml: (offset: string) => string;
+}
+
+/** このパートに出す強弱（all＝全パート、レーン指定＝そのレーンのパート）と、最上段の和声ラベル。 */
+function pointDirections(p: Project, part: Part, top: boolean, lanes: Lane[]): PointDirection[] {
+  const out: PointDirection[] = [];
+  const laneById = new Map(lanes.map((l) => [l.id, l]));
+  for (const d of p.directions) {
+    const lane = d.target === 'all' ? undefined : laneById.get(d.target);
+    if (d.target !== 'all' && !lane) continue;
+    const staff = part.staves > 1 ? `<staff>${lane?.staff ?? 1}</staff>` : '';
+    out.push({
+      time: d.time,
+      xml: (off) => `<direction placement="below"><direction-type><dynamics><${d.value}/></dynamics></direction-type>${off}${staff}</direction>`,
+    });
+  }
+  if (top) {
+    for (const h of p.harmonies) {
+      out.push({
+        time: h.time,
+        xml: (off) => `<direction placement="above"><direction-type><words>${escapeXml(h.label)}</words></direction-type>${off}</direction>`,
+      });
+    }
+  }
+  return out;
+}
+
+const ARTICULATION_XML: Partial<Record<Mark, string>> = {
+  accent: '<accent/>',
+  staccato: '<staccato/>',
+  tenuto: '<tenuto/>',
+  marcato: '<strong-accent type="up"/>',
+};
+
+function tupletXml(pc: Piece): { mod: string; nots: string[] } {
+  if (!pc.tuplet) return { mod: '', nots: [] };
+  const t = pc.tuplet;
+  const unit = div(t.duration, [t.normal, 1]);
+  const uw = rationalToWritten(unit);
+  const normalType = uw ? `<normal-type>${TYPE_NAMES[uw.denominator]}</normal-type>${'<normal-dot/>'.repeat(uw.dots)}` : '';
+  const mod = `<time-modification><actual-notes>${t.actual}</actual-notes><normal-notes>${t.normal}</normal-notes>${normalType}</time-modification>`;
+  const nots: string[] = [];
+  if (pc.tupletStart) nots.push(`<tuplet type="start" bracket="yes"${t.actual === 3 && t.normal === 2 ? '' : ' show-number="actual"'}/>`);
+  if (pc.tupletStop) nots.push('<tuplet type="stop"/>');
+  return { mod, nots };
+}
+
 function writePiece(
   w: (s: string) => void,
   pc: Piece,
@@ -364,8 +464,12 @@ function writePiece(
     w(`      <note><rest measure="yes"/><duration>${dur}</duration>${voice}${staff}</note>`);
     return;
   }
+  const tx = tupletXml(pc);
   if (pc.kind === 'rest') {
-    w(`      <note><rest/><duration>${dur}</duration>${voice}<type>${TYPE_NAMES[pc.written!.denominator]}</type>${'<dot/>'.repeat(pc.written!.dots)}${staff}</note>`);
+    const nots = tx.nots.length > 0 ? `<notations>${tx.nots.join('')}</notations>` : '';
+    w(
+      `      <note><rest/><duration>${dur}</duration>${voice}<type>${TYPE_NAMES[pc.written!.denominator]}</type>${'<dot/>'.repeat(pc.written!.dots)}${tx.mod}${staff}${nots}</note>`,
+    );
     return;
   }
   const notes = pc.chordEvents;
@@ -387,6 +491,7 @@ function writePiece(
       if (pt.alter !== expected) parts.push(`<accidental>${ACC_NAMES[pt.alter as Alter]}</accidental>`);
       accState.set(key, pt.alter);
     }
+    parts.push(tx.mod);
     parts.push(staff);
     // notations
     const nots: string[] = [];
@@ -408,6 +513,14 @@ function writePiece(
           nots.push(`<slur type="start" number="${n}"/>`);
         }
       }
+      nots.push(...tx.nots);
+      // 記号：発音の記号は最初の断片、フェルマータ・ブレスは最後の断片
+      const marks = (ev.marks ?? []) as readonly Mark[];
+      const arts: string[] = [];
+      if (pc.firstOfEvent) for (const mk of marks) if (ARTICULATION_XML[mk]) arts.push(ARTICULATION_XML[mk]!);
+      if (pc.lastOfEvent && marks.includes('breath')) arts.push('<breath-mark/>');
+      if (arts.length > 0) nots.push(`<articulations>${arts.join('')}</articulations>`);
+      if (pc.lastOfEvent && marks.includes('fermata')) nots.push('<fermata type="upright"/>');
     }
     if (nots.length > 0) parts.push(`<notations>${nots.join('')}</notations>`);
     // 歌詞（発音の最初の断片のみ）

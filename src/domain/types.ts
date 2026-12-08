@@ -21,11 +21,16 @@ interface EventBase {
   readonly tupletIds?: readonly Id[];
 }
 
+/** 音符に付く記号（Phase 3 はテキスト記法・MusicXML 用。パレット UI は Phase 5）。 */
+export type Mark = 'accent' | 'staccato' | 'tenuto' | 'marcato' | 'fermata' | 'breath';
+export const MARKS: readonly Mark[] = ['accent', 'staccato', 'tenuto', 'marcato', 'fermata', 'breath'];
+
 export interface NoteEvent extends EventBase {
   readonly kind: 'note';
   readonly pitch: Pitch;
   /** ピアノ重音：同じレーン・同時刻・同音価の note を結ぶ。 */
   readonly chordGroupId?: Id;
+  readonly marks?: readonly Mark[];
 }
 
 export interface RestEvent extends EventBase {
@@ -112,6 +117,57 @@ export interface Lyric {
   readonly extendTo?: readonly Id[];
 }
 
+/**
+ * 連符。[onset, onset+duration) の区間に、記譜音価の合計が duration×actual/normal となる音を置く。
+ * 例：四分音符1拍の三連符 → duration=1, actual=3, normal=2（八分音符3つ）。
+ * v1 は入れ子なし。区間内の各イベントは tupletIds にこの ID を持つ。
+ */
+export interface TupletGroup {
+  readonly id: Id;
+  readonly laneId: Id;
+  readonly onset: Rational;
+  readonly duration: Rational;
+  readonly actual: number;
+  readonly normal: number;
+}
+
+/** 三和音の種類。auto は調の音階どおり。 */
+export type TriadQuality = 'auto' | 'major' | 'minor' | 'diminished' | 'augmented';
+/** 七の和音の種類（第7音と三和音の組み合わせ）。auto は調の音階どおり。 */
+export type SeventhQuality = 'auto' | 'dominant' | 'major7' | 'minor7' | 'half-diminished' | 'diminished7';
+
+/** 構造化された和音指定（現在の調に対する度数）。 */
+export interface ChordSpec {
+  /** 1..7（Ⅰ..Ⅶ） */
+  readonly degree: number;
+  readonly seventh: boolean;
+  readonly triad: TriadQuality;
+  readonly seventhQuality: SeventhQuality;
+  /** 0=基本形, 1=第1転回形, 2=第2転回形, 3=第3転回形（七の和音のみ） */
+  readonly inversion: number;
+  /** 副属和音などの適用先の度数（例 Ⅴ/Ⅴ → 5）。 */
+  readonly appliedTo?: number;
+  /** 同主調からの借用。 */
+  readonly borrowed?: boolean;
+}
+
+/** 和声分析レーンのラベル。ラベルを付けても既存音は変えない。 */
+export interface HarmonyEvent {
+  readonly id: Id;
+  readonly time: Rational;
+  readonly label: string;
+  readonly chord?: ChordSpec;
+}
+
+/** 時点の指示（v1：強弱のみ。範囲記号は Phase 5）。target は 'all' またはレーン ID。 */
+export interface Direction {
+  readonly id: Id;
+  readonly time: Rational;
+  readonly target: 'all' | Id;
+  readonly kind: 'dynamic';
+  readonly value: string;
+}
+
 export interface ProjectMetadata {
   readonly title: string;
   readonly composer: string;
@@ -132,6 +188,10 @@ export interface Project {
   readonly ties: readonly TieEdge[];
   readonly slurs: readonly SlurSpan[];
   readonly lyrics: readonly Lyric[];
+  readonly tuplets: readonly TupletGroup[];
+  readonly harmonies: readonly HarmonyEvent[];
+  readonly directions: readonly Direction[];
 }
 
-export const SCHEMA_VERSION = 1;
+/** 2: tuplets / harmonies / directions / marks を追加。 */
+export const SCHEMA_VERSION = 2;

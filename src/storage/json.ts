@@ -21,7 +21,10 @@ export function serializeProject(project: Project, now = new Date()): string {
 
 type Migration = (raw: Record<string, unknown>) => Record<string, unknown>;
 /** schemaVersion n → n+1 の移行関数。将来ここに追加する。 */
-const MIGRATIONS: Record<number, Migration> = {};
+const MIGRATIONS: Record<number, Migration> = {
+  // 1 → 2：連符・和声ラベル・強弱の配列を追加
+  1: (p) => ({ ...p, tuplets: [], harmonies: [], directions: [] }),
+};
 
 export class ImportError extends Error {
   constructor(message: string) {
@@ -51,7 +54,7 @@ export function deserializeProject(text: string): Project {
     version += 1;
   }
   const project = { ...(proj as unknown as Project), schemaVersion: SCHEMA_VERSION };
-  for (const key of ['parts', 'lanes', 'measures', 'ties', 'slurs', 'lyrics'] as const) {
+  for (const key of ['parts', 'lanes', 'measures', 'ties', 'slurs', 'lyrics', 'tuplets', 'harmonies', 'directions'] as const) {
     if (!Array.isArray(project[key])) throw new ImportError(`${key} が配列ではありません`);
   }
   if (!project.events || typeof project.events !== 'object') throw new ImportError('events がありません');

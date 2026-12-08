@@ -19,20 +19,22 @@
 | T05 | 削除で後続不変 | ✅ `commands.test.ts` |
 | T06 | 選択後の音名で音高だけ更新 | ✅ `commands.test.ts` / `session.test.ts` |
 | T07 | グリッド切断・量子化なし | ✅ 分割の総音価不変（テスト）＋ハサミ UI（ブラウザ確認）。e2e 自動化は未 |
-| T08 | 結合・タイ・スラーの区別 | 🔶 結合/タイ ✅、XML の tie/tied・slur 出力 ✅、スラー入力 UI は Phase 3 |
-| T09 | 四声縦入力・和音配置 | 🔶 縦入力 ✅、和音配置は Phase 3 |
-| T10 | 連符・複付点・5連符の厳密な合計 | 🔶 有理数の厳密さは ✅、連符の UI と XML は Phase 3 |
+| T08 | 結合・タイ・スラーの区別 | ✅ 結合/タイ/スラーのコマンドと XML 出力、スラーの付け外し UI（`phase3.test.ts`・ブラウザ確認） |
+| T09 | 四声縦入力・和音配置 | ✅ 縦入力、和音の綴り（副属・借用・短調の導音）、四声配置候補の決定性と声域、配置コマンド（`phase3.test.ts`） |
+| T10 | 連符・複付点・5連符の厳密な合計 | ✅ 3連・5連の作成/等分/解除、枠をまたぐ編集の拒否、移動・貼付、`time-modification`/`tuplet` 出力（`phase3.test.ts`・music21） |
 | T11 | 範囲コピー・移動 | ✅ `phase2.test.ts`（ID保持の移動、新IDのコピー、タイ・歌詞の再マップ、範囲外関係の切断、衝突の確認） |
 | T12 | 歌詞 | ⏳ Phase 4 |
 | T13 | ピアノ重音と独立voice | 🔶 重音・2譜表・backup の XML 出力は ✅（music21 照合）。入力 UI と独立voiceは Phase 4 |
-| T14 | 拍子変更 | ⏳ Phase 3 |
+| T14 | 拍子変更 | ✅ 実時刻の保持、小節線をまたぐ音の確認、連符がまたぐ場合の拒否（`phase3.test.ts`・ブラウザ確認） |
 | T15 | JSON 往復・Undo/Redo | ✅ `session.test.ts` / `commands.test.ts` |
 | T16 | 物理キーボードと IME、タッチ | 🔶 キーの割り当てとガードは実装済み。e2e は Phase 2 |
-| T17 | スコアメーカー実機 | ⏳ ZERO Platinum で `tests/output/morning.musicxml` を読み込んで照合（ユーザー作業） |
+| T17 | スコアメーカー実機 | ✅ `morning.musicxml`（2026-12-08 ユーザー確認）。⏳ 連符・和声ラベル・強弱を含む `asanohikari.musicxml` は要確認 |
+| — | 和声警告 | ✅ 連続5度/8度・反行・並達・交差・間隔・導音重複・ラベル不一致（`phase3.test.ts`） |
+| — | テキスト記法 v1 | ✅ §11.4 fixture の読込・music21 照合、正規形の往復（2 fixture）、`~~` の結合、エラー位置、未対応記法の警告 |
 | T18 | 外部AIの歌詞JSON拒否 | ⏳ Phase 4 |
 
 ## 方針
 
 - すべてのコマンドテストで、結果が `validateProject` を通ることを確認する。
 - バグ修正時は再現テストを先に追加する（回帰防止）。
-- 仕様の fixture（§11.4「朝の光」）はテキストパーサー実装時（Phase 3）に `tests/fixtures/` へ置く。
+- 仕様の fixture（§11.4「朝の光」）は `tests/fixtures/asanohikari.txt`。出力は `tests/output/asanohikari.musicxml`。

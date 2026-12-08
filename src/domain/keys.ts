@@ -69,7 +69,7 @@ export interface MovableScale {
 }
 
 /** 長調の主音 step/alter から、その長調の fifths を求める。 */
-function fifthsOfMajor(step: Step, alter: Alter): number {
+export function fifthsOfMajor(step: Step, alter: Alter): number {
   for (let f = -14; f <= 14; f++) {
     const t = majorTonic(f);
     if (t.step === step && t.alter === alter) return f;

@@ -21,7 +21,14 @@ import {
 } from '../commands/edit';
 import { copyRange, eventsInRange, moveEvents, pasteClip, resizeStart, type Clip, type Range } from '../commands/range';
 import type { CommandResult } from '../commands/result';
-import { writtenToRational } from '../domain/durations';
+import { addSlur, removeSlursTouching, setMeterFrom } from '../commands/edit';
+import { placeChord, setHarmonyLabel } from '../commands/harmony';
+import { defaultNormal, makeTuplet, removeTuplet, tupletInputDuration } from '../commands/tuplet';
+import { rationalToWritten, writtenToRational } from '../domain/durations';
+import { chordLabel, chordTones, DEFAULT_CHORD, leadingTonePc, type ChordTone } from '../domain/harmony';
+import { checkHarmony, type HarmonyWarning } from '../domain/harmonyCheck';
+import { tupletAt, tupletOf } from '../domain/tuplets';
+import { DEFAULT_RANGES, voice, type VoiceAssign, type VoiceRange, type Voicing } from '../domain/voicing';
 import { computeMeasures, measureAt, totalLength } from '../domain/measures';
 import {
   degreeOfStep,
@@ -34,9 +41,9 @@ import {
 import { eventEnd, getLane, laneEvents } from '../domain/project';
 import { add, eq, floorTo, gt, le, lt, max, mul, rat, sub, ZERO, type Rational } from '../domain/rational';
 import { nearestPitch, type Alter, type Pitch, type Step } from '../domain/pitch';
-import type { Id, KeySignature, MusicEvent, NoteEvent, Project, WrittenDuration } from '../domain/types';
+import type { ChordSpec, Id, KeySignature, Meter, MusicEvent, NoteEvent, Project, WrittenDuration } from '../domain/types';
 
-export type InputMode = 'melody' | 'satb';
+export type InputMode = 'melody' | 'satb' | 'chord';
 
 export interface Cursor {
   readonly laneId: Id;
@@ -69,6 +76,14 @@ export interface EditorState {
   readonly range: Range | null;
   /** アプリ内クリップボード。 */
   readonly clipboard: Clip | null;
+  /** 和音入力の指定。 */
+  readonly chord: ChordSpec;
+  /** 和音入力の S/A/T の構成音割当。 */
+  readonly chordAssign: readonly [VoiceAssign, VoiceAssign, VoiceAssign];
+  /** 和音入力の配置候補の番号。 */
+  readonly chordCandidate: number;
+  /** 和声の任意警告を表示する。 */
+  readonly harmonyCheck: boolean;
 }
 
 export interface Session {
@@ -104,7 +119,174 @@ export function createSession(project: Project): Session {
       minorBase: 'la',
       range: null,
       clipboard: null,
+      chord: DEFAULT_CHORD,
+      chordAssign: ['auto', 'auto', 'auto'],
+      chordCandidate: 0,
+      harmonyCheck: false,
     },
+  };
+}
+
+// ---------------------------------------------------------------- Phase 3：連符・拍子・スラー・和音・テキスト
+
+/** 連符：選択した1音（重音）を a 連符に分ける。カーソルなら入力音価の長さの空の連符枠を作る。 */
+export function tupletAction(s: Session, actual: number, normalOverride?: number): ActionResult {
+  const p = project(s);
+  const sel = s.editor.selection.map((id) => p.events[id]).filter((e): e is MusicEvent => !!e);
+  let laneId: Id;
+  let onset: Rational;
+  let duration: Rational;
+  if (sel.length > 0) {
+    const head = sel[0]!;
+    if (!sel.every((e) => e.laneId === head.laneId && eq(e.onset, head.onset) && eq(e.duration, head.duration)))
+      return { session: s, message: '連符にする音（または重音）を1つ選んでください' };
+    ({ laneId, onset, duration } = head);
+  } else if (s.editor.cursor) {
+    laneId = s.editor.cursor.laneId;
+    onset = s.editor.cursor.time;
+    duration = writtenToRational(s.editor.inputDuration);
+  } else return { session: s, message: '連符にする音を選ぶか、空欄をタップしてください' };
+  const w = rationalToWritten(duration);
+  const normal = normalOverride ?? defaultNormal(actual, w?.dots === 1);
+  const r = makeTuplet(p, { laneId, onset, duration, actual, normal });
+  if (!r.ok) return { session: s, message: r.error.message };
+  const label = `${actual}:${normal}`;
+  if (r.ids.length > 0) return { ...applyCommand(s, r, { selection: [r.ids[0]!], cursor: null, lastInputId: null }), message: `${label} の連符にしました。音を選んで音名で上書きできます` };
+  return { ...applyCommand(s, r, { cursor: { laneId, time: onset }, selection: [], lastInputId: null }), message: `${label} の連符の枠を作りました。続けて音名を入力してください` };
+}
+
+/** 選択音（またはカーソル位置）の連符を解除。 */
+export function removeTupletHere(s: Session): ActionResult {
+  const p = project(s);
+  const sel = s.editor.selection[0] ? p.events[s.editor.selection[0]] : undefined;
+  const t = sel ? tupletOf(p, sel) : s.editor.cursor ? tupletAt(p, s.editor.cursor.laneId, s.editor.cursor.time) : undefined;
+  if (!t) return { session: s, message: '連符の音を選んでください' };
+  const r = removeTuplet(p, t.id);
+  if (!r.ok) return { session: s, message: r.error.message };
+  return applyCommand(s, r, { selection: r.ids, cursor: null });
+}
+
+/** 入力位置を含む小節から拍子を変える。 */
+export function setMeterHere(s: Session, meter: Meter, force = false): ActionResult {
+  const p = project(s);
+  const ms = computeMeasures(p);
+  const m = measureAt(ms, contextTime(s)) ?? ms[ms.length - 1]!;
+  const r = setMeterFrom(p, m.number, meter, { force });
+  const out = applyCommand(s, r);
+  if (!r.ok || out.confirm) return out;
+  return { ...out, message: `第${m.number}小節から ${meter.beats}/${meter.beatType} にしました${r.crossing ? `（${r.crossing}個の音が小節線をまたぎます。タイで出力）` : ''}` };
+}
+
+/** スラー：選択（範囲）の同じ声部の最初〜最後の音に付ける。すでに同じスラーがあれば外す。 */
+export function toggleSlur(s: Session): ActionResult {
+  const p = project(s);
+  const notes = s.editor.selection
+    .map((id) => p.events[id])
+    .filter((e): e is NoteEvent => e?.kind === 'note')
+    .sort((a, b) => (lt(a.onset, b.onset) ? -1 : gt(a.onset, b.onset) ? 1 : 0));
+  if (notes.length === 0) return { session: s, message: 'スラーを付ける音を範囲選択してください' };
+  const lanes = new Set(notes.map((n) => n.laneId));
+  const first = notes[0]!;
+  const last = notes[notes.length - 1]!;
+  const exact = p.slurs.find((x) => x.start === first.id && x.end === last.id);
+  if (exact || notes.length === 1 || lanes.size > 1) {
+    const r = removeSlursTouching(p, notes.map((n) => n.id));
+    if (r.ok) return applyCommand(s, r);
+    if (lanes.size > 1) return { session: s, message: 'スラーは1つの声部の音を選んで付けます' };
+    return { session: s, message: 'スラーには2つ以上の音を選んでください（範囲選択）' };
+  }
+  return applyCommand(s, addSlur(p, first.id, last.id));
+}
+
+export function setChord(s: Session, patch: Partial<ChordSpec>): ActionResult {
+  const chord = { ...s.editor.chord, ...patch };
+  if (!chord.seventh && chord.inversion > 2) (chord as { inversion: number }).inversion = 0;
+  return { session: withEditor(s, { chord, chordCandidate: 0 }) };
+}
+
+export function setChordAssign(s: Session, voiceIndex: 0 | 1 | 2, a: VoiceAssign): ActionResult {
+  const next = [...s.editor.chordAssign] as [VoiceAssign, VoiceAssign, VoiceAssign];
+  next[voiceIndex] = a;
+  return { session: withEditor(s, { chordAssign: next, chordCandidate: 0 }) };
+}
+
+export function setChordCandidate(s: Session, n: number): ActionResult {
+  return { session: withEditor(s, { chordCandidate: Math.max(0, n) }) };
+}
+
+export function setHarmonyCheck(s: Session, on: boolean): ActionResult {
+  return { session: withEditor(s, { harmonyCheck: on }) };
+}
+
+export interface ChordPreview {
+  readonly time: Rational | null;
+  readonly key: KeySignature;
+  readonly tones: readonly ChordTone[] | null;
+  readonly label: string;
+  readonly candidates: readonly Voicing[];
+  readonly laneIds: readonly Id[];
+}
+
+function previousPitch(p: Project, laneId: Id, t: Rational): Pitch | null {
+  const prev = laneEvents(p, laneId)
+    .filter((e) => le(eventEnd(e), t))
+    .pop();
+  return prev?.kind === 'note' && eq(eventEnd(prev), t) ? prev.pitch : prev?.kind === 'note' ? prev.pitch : null;
+}
+
+/** 和音入力のプレビュー（カーソル位置の調・直前の音から候補を作る）。 */
+export function chordPreview(s: Session): ChordPreview {
+  const p = project(s);
+  const time = s.editor.cursor?.time ?? null;
+  const key = keyAt(p, time ?? ZERO);
+  const laneIds = s.editor.satbOrder.slice(0, 4);
+  const tones = chordTones(key, s.editor.chord);
+  const label = chordLabel(s.editor.chord);
+  if (!tones || laneIds.length < 4) return { time, key, tones, label, candidates: [], laneIds };
+  const names = ['S', 'A', 'T', 'B'] as const;
+  const ranges = laneIds.map((id, i) => p.lanes.find((l) => l.id === id)?.range ?? DEFAULT_RANGES[names[i]!]) as [VoiceRange, VoiceRange, VoiceRange, VoiceRange];
+  const t = time ?? ZERO;
+  const previous = laneIds.map((id) => previousPitch(p, id, t)) as [Pitch | null, Pitch | null, Pitch | null, Pitch | null];
+  const bassMember = Math.min(s.editor.chord.inversion, tones.length - 1);
+  const candidates = voice({ tones, bassMember, ranges, previous, assign: s.editor.chordAssign, leadingPc: leadingTonePc(key) });
+  return { time, key, tones, label, candidates, laneIds };
+}
+
+/** 和音を四声に配置して、入力音価だけ前進。ラベルも付ける。 */
+export function placeChordAtCursor(s: Session, force = false): ActionResult {
+  const cur = s.editor.cursor;
+  if (!cur) return { session: s, message: '和音を置く位置（空欄）をタップしてください' };
+  const pv = chordPreview(s);
+  if (!pv.tones) return { session: s, message: 'この和音は綴れません（臨時記号が ±2 を超えます）' };
+  const v = pv.candidates[Math.min(s.editor.chordCandidate, pv.candidates.length - 1)];
+  if (!v) return { session: s, message: '声域内に配置できる候補がありません（割当や転回形を変えてください）' };
+  const duration = writtenToRational(s.editor.inputDuration);
+  const r = placeChord(
+    project(s),
+    { time: cur.time, duration, laneIds: pv.laneIds, pitches: v.pitches, label: { text: pv.label, chord: s.editor.chord } },
+    { replace: force },
+  );
+  const out = applyCommand(s, r, { cursor: { laneId: cur.laneId, time: add(cur.time, duration) }, chordCandidate: 0, lastInputId: null });
+  if (out.confirm || !r.ok) return out;
+  return { ...out, sound: v.pitches.filter((x): x is Pitch => !!x) };
+}
+
+/** 指定時刻の和声ラベルを手入力（空文字で削除）。手入力のラベルは構造化情報を持たない。 */
+export function setHarmonyLabelAt(s: Session, time: Rational, text: string): ActionResult {
+  const r = applyCommand(s, setHarmonyLabel(project(s), time, text));
+  return r.message || r.confirm ? r : { ...r, message: text.trim() ? `和声ラベル「${text.trim()}」を付けました（音は変わりません）` : '和声ラベルを外しました' };
+}
+
+export function harmonyWarnings(s: Session): HarmonyWarning[] {
+  if (!s.editor.harmonyCheck) return [];
+  return checkHarmony(project(s), s.editor.satbOrder.slice(0, 4));
+}
+
+/** テキスト記法を読み込んで曲を置き換える（Undo で戻せる）。 */
+export function importNotation(s: Session, p: Project): ActionResult {
+  const fresh = createSession(p).editor;
+  return {
+    session: { history: commit(s.history, p), editor: { ...fresh, inputDuration: s.editor.inputDuration, grid: s.editor.grid, solfege: s.editor.solfege, minorBase: s.editor.minorBase, harmonyCheck: s.editor.harmonyCheck } },
   };
 }
 
@@ -324,6 +506,12 @@ function advanceCursor(s: Session, cursor: Cursor, duration: Rational): Cursor {
   return { laneId: cursor.laneId, time: add(cursor.time, duration) };
 }
 
+/** 入力する長さ：連符の枠の中なら「1つ分」、それ以外は入力音価。 */
+function inputLengthAt(s: Session, cursor: Cursor): Rational {
+  const t = tupletAt(project(s), cursor.laneId, cursor.time);
+  return t ? tupletInputDuration(t, cursor.time) : writtenToRational(s.editor.inputDuration);
+}
+
 // ---------------------------------------------------------------- pitch input
 
 /** 鍵盤の音名ボタン：選択中なら音高だけ上書き、そうでなければカーソル位置に新規配置して前進。 */
@@ -337,7 +525,7 @@ export function inputPitch(s: Session, pitch: Pitch, force = false): ActionResul
   if (sel.length > 1) return { session: s, message: '複数選択中は音名で上書きできません' };
   const cursor = s.editor.cursor;
   if (!cursor) return { session: s, message: '入力位置をタップしてください' };
-  const duration = writtenToRational(s.editor.inputDuration);
+  const duration = inputLengthAt(s, cursor);
   const r = insertEvent(p, { laneId: cursor.laneId, onset: cursor.time, duration, pitch });
   if (!r.ok) return { session: s, message: r.error.code === 'occupied' ? '空きが足りません（既存の音を上書きしません）' : r.error.message };
   const nextCursor = advanceCursor(s, cursor, duration);
@@ -369,7 +557,7 @@ export function inputRest(s: Session): ActionResult {
   if (s.editor.selection.length > 0) return applyCommand(s, toRest(p, s.editor.selection));
   const cursor = s.editor.cursor;
   if (!cursor) return { session: s, message: '入力位置をタップしてください' };
-  const duration = writtenToRational(s.editor.inputDuration);
+  const duration = inputLengthAt(s, cursor);
   const r = insertEvent(p, { laneId: cursor.laneId, onset: cursor.time, duration });
   if (!r.ok) return { session: s, message: r.error.code === 'occupied' ? '空きが足りません' : r.error.message };
   const nextCursor = advanceCursor(s, cursor, duration);

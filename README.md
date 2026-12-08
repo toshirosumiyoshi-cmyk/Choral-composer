@@ -31,7 +31,7 @@ MusicXML 4.0 の XSD は `tests/musicxml/schema/` にローカル固定（W3C �
 
 > 作業フォルダが OneDrive 配下にあるため、`node_modules` の同期で重くなる場合は OneDrive の同期対象から外すか、フォルダを移動してください。
 
-## 現在の状態（Phase 2 ＋ 移動ド）
+## 現在の状態（Phase 3）
 
 | 機能 | 状態 |
 |---|---|
@@ -46,8 +46,12 @@ MusicXML 4.0 の XSD は `tests/musicxml/schema/` にローカル固定（W3C �
 | 旋律入力・四声縦入力・物理キーボード（A–J / W–I / Z X / Space / Enter 再生 / 矢印 / Ctrl+Z,C,X,V） | ✅ |
 | **MusicXML 4.0 出力**：SATB 各1パート＋ピアノ大譜表、テナー記号、小節またぎ・記譜不能長の自動タイ、明示タイ、スラー、歌詞（複数番・メリスマ）、重音、臨時記号の表示判定、全小節休符、調・拍子・テンポ・練習番号 | ✅ XSD・music21 で検証済み |
 | 全声部再生：任意位置から／範囲ループ／速度倍率／ミュート・ソロ／再生カーソル | ✅（簡易音色） |
-| スコアメーカー ZERO Platinum での読み込み確認（T17） | ⏳ 実機で要確認 |
-| 和音入力・和声警告・連符・スラーの UI・拍子変更・テキスト記法 | ⏳ Phase 3 |
+| スコアメーカー ZERO Platinum での読み込み確認（T17） | ✅（Phase 2 の出力で確認。Phase 3 の連符・和声ラベル・強弱は要再確認） |
+| **和音入力**：度数・七の和音・転回形・副属・借用 → 四声配置候補（◀▶で切替・試聴・配置して進む） | ✅ |
+| **和声警告**：連続5度/8度・並達・交差・間隔・声域・導音重複・ラベル不一致（ON/OFF、該当音を赤枠） | ✅（目安） |
+| **連符**（3連・任意 n:m、枠への入力・音の等分・解除）、**スラー**の付け外し、**拍子変更**（この小節から） | ✅ |
+| MusicXML 出力の追加：連符、アーティキュレーション・フェルマータ、強弱記号、和声ラベル | ✅ XSD・music21 で検証済み |
+| **テキスト記法 v1**：書き出し（正規形）と読み込み（エラー時は変更なし・Undo 可）、`~~` で小節またぎの1音 | ✅ |
 | 歌詞入力 UI・AI連携・divisi・ピアノ重音入力/独立voice/伴奏パターン | ⏳ Phase 4 |
 | 演奏記号・曲構造・五線譜プレビュー・PWA | ⏳ Phase 5 |
 
@@ -57,19 +61,23 @@ MusicXML 4.0 の XSD は `tests/musicxml/schema/` にローカル固定（W3C �
 - 音をタップ → 選択（枠線）。選択中の音は **ドラッグで移動**、左右の青いハンドルで伸縮、上の ✂ を横にドラッグして分割（タップで中央を分割）。
 - 「▭ 範囲選択」を ON にすると、指でなぞって複数声部の矩形選択（OFF のときは指でスクロール）。マウスは空欄をドラッグするだけで範囲選択。
 - 各声部名の M / S でミュート・ソロ。
+- 「和音」モード：入力位置を決め、度数などを選んで「配置して進む」。和声行（小節番号の下）をタップするとラベルを直接書ける。
+- 「3連」：空欄なら枠を作って続けて音名を入力、音を選んでいればその音を3等分。
 
 ## 構成
 
 ```
 src/
-  domain/    純粋TSの音楽モデル（DOM 非依存）：rational, pitch, keys(調・移動ド), durations, measures, types, project, validate
-  commands/  編集コマンド（edit, range）と Undo/Redo 履歴
+  domain/    純粋TSの音楽モデル（DOM 非依存）：rational, pitch, keys(調・移動ド), durations, measures, types, project, validate,
+             tuplets, harmony(和音の綴り・ラベル), voicing(四声配置), harmonyCheck(和声警告)
+  commands/  編集コマンド（edit, range, tuplet, harmony）と Undo/Redo 履歴
+  notation/  テキスト記法 v1 のパーサと正規形シリアライザ
   editor/    入力コントローラ（カーソル・選択・範囲・入力モード・移動ドの状態遷移）
   musicxml/  MusicXML 4.0 出力（決定的な変換器）
   storage/   JSON 形式と IndexedDB 自動保存
   playback/  再生スケジュール（純粋）と Web Audio プレーヤー、試聴
-  ui/        React コンポーネント（Timeline, PitchPanel, App）
-tests/       Vitest、fixtures/（朝の光）、music21/（Python 検証）、musicxml/schema/（公式 XSD）
+  ui/        React コンポーネント（Timeline, PitchPanel, ChordPanel, TextDialog, App）
+tests/       Vitest、fixtures/（朝の光：JSON とテキスト記法）、music21/（Python 検証）、musicxml/schema/（公式 XSD）
 docs/        仕様レビュー、データモデル、状態遷移、テスト計画
 ```
 

@@ -1,0 +1,49 @@
+// 仕様 §11.4「朝の光」（データ変換の検証用。作品としての和声の完成度は目的外）
+title: "朝の光"
+composer: "Test fixture"
+key: Do major
+meter: 4/4
+tempo: 80
+parts: S A T B PR PL
+
+M 1
+S: Do@5:4 Re@5:8 Mi@5:8 Fa@5:4~ Fa@5:4
+A: Mi@4:2 Re@4:2
+T: Sol@3:2 La@3:2
+B: Do@3:2 Fa@3:2
+PR: [Do@4 Mi@4 Sol@4]:2 [Fa@4 La@4 Do@5]:2
+PL: Do@2:2 Fa@2:2
+L.S.1: あ さ の ひ
+L.A.1: あ さ
+L.T.1: あ さ
+L.B.1: あ さ
+@at 0 all dynamic p
+@at 0 all harmony "Ⅰ"
+@at 2 all harmony "Ⅳ"
+@slur 1/S/1 1/S/3
+@span 0 4 all crescendo
+@span 0 4 PR pedal
+
+M 2
+S: 3:2{Sol@4:8 La@4:8 Si@4:8} Do@5:4. Re@5:8 Mi@5:4!accent
+A: Mi@4:2 Fa@4:2
+T: Sol@3:2 r:4 La@3:4
+B: Do@3:1
+PR: Do@4:8 Mi@4:8 Sol@4:8 Mi@4:8 Do@4:8 Mi@4:8 Sol@4:8 Mi@4:8
+PL: Do@2:1
+L.S.1: か _ _ り を み
+L.S.2: Glo- ry _ to the light
+@at 0 all dynamic mf
+
+M 3 meter=3/4 key=Sol-major
+S: Fa#@5:4 Mi@5:4 Re@5:4!fermata
+A: Re@4:2 Sol@4:4
+T: Si@3:2.
+B: Sol@2:2.
+PR: [Sol@4 Si@4 Re@5]:2.
+PL: *
+L.S.1: つ め る
+@at 0 all rehearsal "A"
+@at 0 all tempo 72
+@at 0 all harmony "Ⅰ"
+@bar right repeat-end 2
