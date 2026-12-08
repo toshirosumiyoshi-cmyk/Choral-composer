@@ -31,6 +31,30 @@ MusicXML 4.0 の XSD は `tests/musicxml/schema/` にローカル固定（W3C �
 
 > 作業フォルダが OneDrive 配下にあるため、`node_modules` の同期で重くなる場合は OneDrive の同期対象から外すか、フォルダを移動してください。
 
+## 公開（GitHub Pages）と iPad での運用
+
+`.github/workflows/deploy.yml` により、GitHub に push するとテスト → ビルド → GitHub Pages へ自動公開される。
+
+初回の手順：
+
+1. GitHub で新しいリポジトリを作る（例：`choral-composer`）。無料プランで Pages を使うには **Public** が必要（公開されるのはアプリのソースとドキュメント。曲のデータは含まれない）。
+2. このフォルダで：
+   ```powershell
+   git remote add origin https://github.com/<ユーザー名>/choral-composer.git
+   git push -u origin master
+   ```
+3. リポジトリの **Settings → Pages → Build and deployment → Source** を **GitHub Actions** にする。
+4. **Actions** タブで「Deploy to GitHub Pages」が緑になったら、`https://<ユーザー名>.github.io/choral-composer/` で開ける（失敗したら Actions の「Re-run」）。
+5. iPad の Safari でその URL を開き、共有 →「ホーム画面に追加」。以後はホーム画面から起動（オフラインでも可）。
+
+更新：コミットして `git push` するだけ。iPad 側はアプリを開き直すと新しい版に切り替わる（反映されないときは一度閉じてもう一度開く）。
+
+運用上の注意：
+
+- 曲データは端末（ブラウザ）の中だけに保存され、サーバには送られない。iPad と PC の間は自動同期されないので、「保存」で JSON を iCloud Drive / OneDrive に置いて受け渡す。
+- 自動保存は開いている1曲のみ。複数の曲は曲ごとに JSON 保存する。
+- 清書は「XML出力」→ PC のスコアメーカーで開く。
+
 ## 現在の状態（Phase 5 まで実装済み）
 
 | 機能 | 状態 |
