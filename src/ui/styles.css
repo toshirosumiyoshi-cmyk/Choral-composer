@@ -215,6 +215,61 @@ select { min-height: var(--touch); border: 1px solid var(--border); border-radiu
   opacity: 0.6;
 }
 
+.tl-body { position: relative; }
+.timeline.is-range-mode .tl-body { touch-action: none; cursor: cell; }
+.tl-label { flex-direction: row; gap: 6px; padding: 0 4px; }
+.tl-label-name { flex: 1; text-align: center; }
+.tl-ms { display: flex; flex-direction: column; gap: 2px; }
+.tl-ms-btn {
+  width: 30px; height: 26px; padding: 0; font-size: 12px; font-weight: 700;
+  border: 1px solid var(--border); border-radius: 5px; background: var(--surface-2); cursor: pointer;
+}
+.tl-ms-btn.is-on { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.tl-label.is-target .tl-ms-btn { color: var(--fg); }
+.tl-label.is-target .tl-ms-btn.is-on { color: var(--accent-fg); }
+.tl-row.is-muted .tl-lane { opacity: 0.45; }
+.tl-rehearsal { border: 1.5px solid var(--fg); border-radius: 3px; padding: 0 4px; color: var(--fg) !important; font-weight: 700; }
+.tl-block { overflow: visible; }
+.tl-block.is-selected { touch-action: none; }
+.tl-block.is-dragging { opacity: 0.35; }
+.tl-block-name, .tl-block-dur, .tl-block-lyric { overflow: hidden; text-overflow: clip; max-width: 100%; }
+.tl-handle {
+  position: absolute; touch-action: none; z-index: 4;
+  background: var(--accent); opacity: 0.9;
+}
+.tl-handle-start, .tl-handle-end { top: 0; bottom: 0; width: 14px; cursor: ew-resize; }
+.tl-handle-start { left: -8px; border-radius: 6px 0 0 6px; }
+.tl-handle-end { right: -8px; border-radius: 0 6px 6px 0; }
+.tl-handle-start::after, .tl-handle-end::after {
+  content: ''; position: absolute; top: 30%; bottom: 30%; left: 5px; border-left: 2px solid var(--accent-fg);
+}
+.tl-handle-split {
+  top: -14px; left: 50%; transform: translateX(-50%);
+  width: 30px; height: 26px; border-radius: 13px; color: var(--accent-fg);
+  display: flex; align-items: center; justify-content: center; font-size: 15px; cursor: col-resize;
+}
+.tl-ghost {
+  position: absolute; z-index: 6; pointer-events: none;
+  border: 2px dashed var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--accent) 20%, transparent);
+  font-size: 12px; font-weight: 700; display: flex; align-items: center; padding-left: 4px;
+}
+.tl-ghost.is-bad { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 25%, transparent); }
+.tl-range {
+  position: absolute; z-index: 5; pointer-events: none;
+  border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); border-radius: 4px;
+}
+.tl-playhead { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px solid var(--danger); z-index: 7; pointer-events: none; }
+.tl-cutline { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px dashed var(--danger); z-index: 6; pointer-events: none; }
+.tl-cut-label {
+  position: absolute; top: 2px; font-size: 11px; font-weight: 700; white-space: nowrap;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 0 3px;
+}
+.tl-cut-left { right: 4px; }
+.tl-cut-right { left: 4px; }
+.tool.is-on { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.tool.play { min-width: 92px; font-weight: 700; }
+.num { width: 64px; min-height: var(--touch); border: 1px solid var(--border); border-radius: 8px; padding: 0 6px; background: var(--surface); }
+
 /* ------------------------------------------------ pitch panel */
 .pitch-panel {
   background: var(--surface);
@@ -266,6 +321,9 @@ select { min-height: var(--touch); border: 1px solid var(--border); border-radiu
 .pp-key-oct { font-size: 12px; opacity: 0.7; }
 .pp-key:active { filter: brightness(0.85); }
 .pp-key.is-active { outline: 3px solid var(--accent); outline-offset: 1px; }
+.pp-key.is-in-key { box-shadow: inset 0 0 0 3px hsl(var(--hue) 80% 70%); }
+.pp-key.is-in-key::after { content: '調'; position: absolute; top: 1px; right: 4px; font-size: 9px; opacity: 0.85; }
+.pp-key-name-label { margin-left: auto; font-size: 13px; font-weight: 600; }
 .pp-hint { text-align: center; font-size: 11px; color: var(--fg-muted); padding: 2px 0; }
 .pp-tools { display: flex; gap: 6px; padding: 4px 12px 8px; overflow-x: auto; }
 .pp-tools .tool { min-width: 56px; font-size: 18px; }

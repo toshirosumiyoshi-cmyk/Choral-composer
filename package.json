@@ -9,13 +9,16 @@
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:music21": ".venv\\Scripts\\python.exe -I -X utf8 tests/music21/check_export.py",
+    "test:all": "vitest run && .venv\\Scripts\\python.exe -I -X utf8 tests/music21/check_export.py"
   },
   "dependencies": {
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",

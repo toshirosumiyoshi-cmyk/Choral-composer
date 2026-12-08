@@ -1,33 +1,52 @@
-import { useEffect, useMemo, useRef } from 'react';
-import { computeMeasures, beatLength, totalLength } from '../domain/measures';
-import { laneEvents } from '../domain/project';
-import { add, lt, rat, toNumber, type Rational } from '../domain/rational';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { beatLength, computeMeasures, totalLength } from '../domain/measures';
+import { eventEnd, laneEvents } from '../domain/project';
+import { add, floorTo, gt, lt, rat, roundTo, sub, toNumber, type Rational } from '../domain/rational';
 import { formatPitch, STEP_HUES } from '../domain/pitch';
-import { rationalToWritten, formatWritten, writtenToRational } from '../domain/durations';
+import { formatWritten, rationalToWritten, writtenToRational } from '../domain/durations';
+import { keyNameJa } from '../domain/keys';
 import type { Id, MusicEvent, Project } from '../domain/types';
 import type { EditorState } from '../editor/session';
-import { useTap } from './useTap';
+import { moveEvents, resizeStart, type Range } from '../commands/range';
+import { resizeEvent } from '../commands/edit';
+import { TAP_MOVE_THRESHOLD } from './useTap';
 
-const KEY_NAMES: Record<string, string> = {
-  '0': 'ハ', '1': 'ト', '2': 'ニ', '3': 'イ', '4': 'ホ', '5': 'ロ', '6': '嬰ヘ', '7': '嬰ハ',
-  '-1': 'ヘ', '-2': '変ロ', '-3': '変ホ', '-4': '変イ', '-5': '変ニ', '-6': '変ト', '-7': '変ハ',
-};
-const MINOR_NAMES: Record<string, string> = {
-  '0': 'イ', '1': 'ホ', '2': 'ロ', '3': '嬰ヘ', '4': '嬰ハ', '5': '嬰ト', '6': '嬰ニ', '7': '嬰イ',
-  '-1': 'ニ', '-2': 'ト', '-3': 'ハ', '-4': 'ヘ', '-5': '変ロ', '-6': '変ホ', '-7': '変イ',
-};
-
-export const LANE_HEIGHT = 56;
+export const LANE_HEIGHT = 60;
 const HEADER_HEIGHT = 40;
-const LABEL_WIDTH = 56;
+const LABEL_WIDTH = 92;
 
 interface Props {
   project: Project;
   editor: EditorState;
   pxPerQuarter: number;
+  /** 範囲選択モード（タッチで矩形選択するときに ON）。 */
+  rangeMode: boolean;
+  /** 再生位置（四分音符）。停止中は null。 */
+  playQ: number | null;
+  muted: ReadonlySet<Id>;
+  solo: ReadonlySet<Id>;
   onTapBlank(laneId: Id, time: Rational): void;
   onTapEvent(id: Id, additive: boolean): void;
+  onMove(deltaT: Rational, laneDelta: number): void;
+  onResize(id: Id, edge: 'start' | 'end', time: Rational): void;
+  onSplit(id: Id, time: Rational): void;
+  onSplitMiddle(): void;
+  onRange(laneA: Id, tA: Rational, laneB: Id, tB: Rational): void;
+  onToggleMute(id: Id): void;
+  onToggleSolo(id: Id): void;
 }
+
+type Drag =
+  | { kind: 'pending'; x: number; y: number; pointerId: number; target: Target }
+  | { kind: 'move'; x0: number; y0: number; dT: Rational; dL: number; ok: boolean }
+  | { kind: 'start' | 'end'; id: Id; t: Rational; ok: boolean }
+  | { kind: 'split'; id: Id; t: Rational }
+  | { kind: 'range'; laneA: number; tA: Rational; laneB: number; tB: Rational };
+
+type Target =
+  | { kind: 'handle'; id: Id; edge: 'start' | 'end' | 'split' }
+  | { kind: 'block'; id: Id; selected: boolean }
+  | { kind: 'blank' };
 
 function blockColor(e: MusicEvent): { bg: string; fg: string } {
   if (e.kind === 'rest') return { bg: 'var(--rest-bg)', fg: 'var(--fg-muted)' };
@@ -41,12 +60,22 @@ function durationLabel(d: Rational): string {
   return w ? formatWritten(w) : `${d[0]}/${d[1]}拍`;
 }
 
-export function Timeline({ project, editor, pxPerQuarter, onTapBlank, onTapEvent }: Props) {
+export function Timeline(props: Props) {
+  const { project, editor, pxPerQuarter, rangeMode, playQ } = props;
   const measures = useMemo(() => computeMeasures(project), [project]);
   const end = totalLength(measures);
   const width = toNumber(end) * pxPerQuarter + 160;
   const scroller = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const dragRef = useRef<Drag | null>(null);
+  const setD = (d: Drag | null) => {
+    dragRef.current = d;
+    setDrag(d);
+  };
   const x = (t: Rational) => toNumber(t) * pxPerQuarter;
+  const laneIds = project.lanes.map((l) => l.id);
+  const selected = new Set(editor.selection);
 
   // 入力位置が画面内に残るよう自動スクロール
   useEffect(() => {
@@ -60,21 +89,144 @@ export function Timeline({ project, editor, pxPerQuarter, onTapBlank, onTapEvent
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor.cursor, pxPerQuarter]);
 
-  const tap = useTap<HTMLDivElement>((e) => {
-    const target = e.target as HTMLElement;
-    const block = target.closest<HTMLElement>('[data-event-id]');
-    if (block) {
-      onTapEvent(block.dataset.eventId!, e.shiftKey || e.ctrlKey || e.metaKey);
+  // 再生位置の追従
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || playQ === null) return;
+    const px = playQ * pxPerQuarter + LABEL_WIDTH;
+    if (px > el.scrollLeft + el.clientWidth - 80 || px < el.scrollLeft + LABEL_WIDTH) el.scrollLeft = px - LABEL_WIDTH - 40;
+  }, [playQ, pxPerQuarter]);
+
+  /** ポインター位置 → (レーン番号, 時刻)。 */
+  const locate = (clientX: number, clientY: number) => {
+    const r = body.current!.getBoundingClientRect();
+    const lane = Math.min(laneIds.length - 1, Math.max(0, Math.floor((clientY - r.top) / LANE_HEIGHT)));
+    const q = Math.max(0, (clientX - r.left - LABEL_WIDTH) / pxPerQuarter);
+    return { lane, t: rat(Math.round(q * 960), 960) };
+  };
+  const snap = (t: Rational) => roundTo(t, editor.grid);
+
+  const targetOf = (el: HTMLElement): Target => {
+    const h = el.closest<HTMLElement>('[data-handle]');
+    if (h) return { kind: 'handle', id: h.dataset.id!, edge: h.dataset.handle as 'start' | 'end' | 'split' };
+    const b = el.closest<HTMLElement>('[data-event-id]');
+    if (b) return { kind: 'block', id: b.dataset.eventId!, selected: selected.has(b.dataset.eventId!) };
+    return { kind: 'blank' };
+  };
+
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('.tl-label')) return;
+    setD({ kind: 'pending', x: e.clientX, y: e.clientY, pointerId: e.pointerId, target: targetOf(e.target as HTMLElement) });
+  };
+
+  const beginDrag = (d: Extract<Drag, { kind: 'pending' }>, e: React.PointerEvent<HTMLDivElement>) => {
+    const tg = d.target;
+    const canCapture = () => {
+      try {
+        body.current?.setPointerCapture(d.pointerId);
+      } catch {
+        /* noop */
+      }
+    };
+    if (tg.kind === 'handle') {
+      const ev = project.events[tg.id];
+      if (!ev) return setD(null);
+      canCapture();
+      if (tg.edge === 'split') return setD({ kind: 'split', id: tg.id, t: ev.onset });
+      return setD({ kind: tg.edge, id: tg.id, t: tg.edge === 'start' ? ev.onset : eventEnd(ev), ok: true });
+    }
+    if (tg.kind === 'block' && tg.selected) {
+      canCapture();
+      return setD({ kind: 'move', x0: d.x, y0: d.y, dT: [0, 1], dL: 0, ok: true });
+    }
+    // 空欄：マウス、または範囲選択モードなら矩形選択。タッチはスクロールに任せる
+    if (tg.kind === 'blank' && (rangeMode || e.pointerType === 'mouse')) {
+      canCapture();
+      const a = locate(d.x, d.y);
+      return setD({ kind: 'range', laneA: a.lane, tA: a.t, laneB: a.lane, tB: a.t });
+    }
+    setD(null);
+  };
+
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d) return;
+    if (d.kind === 'pending') {
+      if (d.pointerId !== e.pointerId) return;
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > TAP_MOVE_THRESHOLD) beginDrag(d, e);
       return;
     }
-    const lane = target.closest<HTMLElement>('[data-lane-id]');
-    if (!lane) return;
-    const rect = lane.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const q = Math.max(0, px / pxPerQuarter);
-    // 1/960 拍で有理数化してから吸着はコントローラに任せる
-    onTapBlank(lane.dataset.laneId!, rat(Math.round(q * 960), 960));
-  });
+    const loc = locate(e.clientX, e.clientY);
+    switch (d.kind) {
+      case 'move': {
+        const dT = roundTo(rat(Math.round(((e.clientX - d.x0) / pxPerQuarter) * 960), 960), editor.grid);
+        const dL = Math.round((e.clientY - d.y0) / LANE_HEIGHT);
+        const ok = moveEvents(project, editor.selection, dT, dL).ok;
+        setD({ ...d, dT, dL, ok });
+        return;
+      }
+      case 'start':
+      case 'end': {
+        const t = snap(loc.t);
+        const ok =
+          d.kind === 'end'
+            ? (() => {
+                const ev = project.events[d.id]!;
+                const dur = sub(t, ev.onset);
+                return gt(dur, [0, 1]) && resizeEvent(project, d.id, dur).ok;
+              })()
+            : resizeStart(project, d.id, t).ok;
+        setD({ ...d, t, ok });
+        return;
+      }
+      case 'split': {
+        const ev = project.events[d.id]!;
+        let t = floorTo(loc.t, editor.grid);
+        if (!gt(t, ev.onset)) t = add(ev.onset, editor.grid);
+        if (!lt(t, eventEnd(ev))) t = sub(eventEnd(ev), editor.grid);
+        setD({ ...d, t });
+        return;
+      }
+      case 'range':
+        setD({ ...d, laneB: loc.lane, tB: loc.t });
+        return;
+    }
+  };
+
+  const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    setD(null);
+    if (!d) return;
+    if (d.kind === 'pending') {
+      // タップ
+      const tg = d.target;
+      if (tg.kind === 'handle') {
+        if (tg.edge === 'split') props.onSplitMiddle();
+        return;
+      }
+      if (tg.kind === 'block') return props.onTapEvent(tg.id, e.shiftKey || e.ctrlKey || e.metaKey);
+      const loc = locate(e.clientX, e.clientY);
+      return props.onTapBlank(laneIds[loc.lane]!, loc.t);
+    }
+    switch (d.kind) {
+      case 'move':
+        if (toNumber(d.dT) !== 0 || d.dL !== 0) props.onMove(d.dT, d.dL);
+        return;
+      case 'start':
+      case 'end':
+        props.onResize(d.id, d.kind, d.t);
+        return;
+      case 'split': {
+        const ev = project.events[d.id];
+        if (ev && gt(d.t, ev.onset) && lt(d.t, eventEnd(ev))) props.onSplit(d.id, d.t);
+        return;
+      }
+      case 'range':
+        props.onRange(laneIds[d.laneA]!, d.tA, laneIds[d.laneB]!, d.tB);
+        return;
+    }
+  };
 
   // 拍線・グリッド線
   const lines: { left: number; kind: 'bar' | 'beat' | 'grid' }[] = [];
@@ -92,10 +244,43 @@ export function Timeline({ project, editor, pxPerQuarter, onTapBlank, onTapEvent
 
   const tieFrom = new Set(project.ties.map((t) => t.from));
   const lyricOf = new Map(project.lyrics.filter((l) => l.verse === 1).map((l) => [l.noteId, l.text]));
-  const selected = new Set(editor.selection);
+  const single = editor.selection.length === 1 ? project.events[editor.selection[0]!] : undefined;
+
+  // ドラッグのプレビュー（ゴースト）
+  const ghosts: { laneIndex: number; left: number; width: number; ok: boolean; label?: string }[] = [];
+  if (drag?.kind === 'move') {
+    for (const id of editor.selection) {
+      const ev = project.events[id];
+      if (!ev) continue;
+      ghosts.push({ laneIndex: laneIds.indexOf(ev.laneId) + drag.dL, left: x(add(ev.onset, drag.dT)), width: x(ev.duration), ok: drag.ok });
+    }
+  }
+  if (drag && (drag.kind === 'start' || drag.kind === 'end')) {
+    const ev = project.events[drag.id];
+    if (ev) {
+      const s = drag.kind === 'start' ? drag.t : ev.onset;
+      const en = drag.kind === 'end' ? drag.t : eventEnd(ev);
+      if (gt(en, s)) ghosts.push({ laneIndex: laneIds.indexOf(ev.laneId), left: x(s), width: x(sub(en, s)), ok: drag.ok, label: durationLabel(sub(en, s)) });
+    }
+  }
+  const rangeRect = (r: Range | null) => {
+    if (!r) return null;
+    const i = laneIds.indexOf(r.laneIds[0]!);
+    return { top: i * LANE_HEIGHT, height: r.laneIds.length * LANE_HEIGHT, left: LABEL_WIDTH + x(r.start), width: x(sub(r.end, r.start)) };
+  };
+  const live =
+    drag?.kind === 'range'
+      ? (() => {
+          const lo = Math.min(drag.laneA, drag.laneB);
+          const hi = Math.max(drag.laneA, drag.laneB);
+          const a = lt(drag.tA, drag.tB) ? drag.tA : drag.tB;
+          const b = lt(drag.tA, drag.tB) ? drag.tB : drag.tA;
+          return { top: lo * LANE_HEIGHT, height: (hi - lo + 1) * LANE_HEIGHT, left: LABEL_WIDTH + x(a), width: Math.max(2, x(sub(b, a))) };
+        })()
+      : rangeRect(editor.range);
 
   return (
-    <div className="timeline" ref={scroller}>
+    <div className={`timeline${rangeMode ? ' is-range-mode' : ''}`} ref={scroller}>
       <div className="timeline-inner" style={{ width: width + LABEL_WIDTH }}>
         <div className="tl-header" style={{ height: HEADER_HEIGHT }}>
           <div className="tl-corner" style={{ width: LABEL_WIDTH }}>小節</div>
@@ -103,26 +288,42 @@ export function Timeline({ project, editor, pxPerQuarter, onTapBlank, onTapEvent
             {measures.map((m) => (
               <div key={m.number} className="tl-measure-label" style={{ left: x(m.start) }}>
                 <b>{m.number}</b>
-                {m.number === 1 || m.keyChanged ? (
-                  <span>{m.key.mode === 'major' ? `${KEY_NAMES[String(m.key.fifths)]}長調` : `${MINOR_NAMES[String(m.key.fifths)]}短調`}</span>
-                ) : null}
+                {m.number === 1 || m.keyChanged ? <span>{keyNameJa(m.key)}</span> : null}
                 {m.number === 1 || m.meterChanged ? (
                   <span>
                     {m.meter.beats}/{m.meter.beatType}
                   </span>
                 ) : null}
+                {m.rehearsal ? <span className="tl-rehearsal">{m.rehearsal}</span> : null}
               </div>
             ))}
           </div>
         </div>
-        <div className="tl-body" {...tap}>
+        <div
+          className="tl-body"
+          ref={body}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={() => setD(null)}
+        >
           {project.lanes.map((lane) => {
             const evs = laneEvents(project, lane.id);
             const isTarget = editor.targetLaneId === lane.id;
+            const isMuted = props.muted.has(lane.id);
+            const isSolo = props.solo.has(lane.id);
             return (
-              <div key={lane.id} className="tl-row" style={{ height: LANE_HEIGHT }}>
+              <div key={lane.id} className={`tl-row${isMuted ? ' is-muted' : ''}`} style={{ height: LANE_HEIGHT }}>
                 <div className={`tl-label${isTarget ? ' is-target' : ''}`} style={{ width: LABEL_WIDTH }}>
-                  {lane.name}
+                  <span className="tl-label-name">{lane.name}</span>
+                  <span className="tl-ms">
+                    <button type="button" className={`tl-ms-btn${isMuted ? ' is-on' : ''}`} aria-pressed={isMuted} aria-label={`${lane.name}をミュート`} onClick={() => props.onToggleMute(lane.id)}>
+                      M
+                    </button>
+                    <button type="button" className={`tl-ms-btn${isSolo ? ' is-on' : ''}`} aria-pressed={isSolo} aria-label={`${lane.name}をソロ`} onClick={() => props.onToggleSolo(lane.id)}>
+                      S
+                    </button>
+                  </span>
                 </div>
                 <div className="tl-lane" data-lane-id={lane.id} style={{ width }}>
                   {lines.map((l, i) => (
@@ -133,18 +334,27 @@ export function Timeline({ project, editor, pxPerQuarter, onTapBlank, onTapEvent
                     const isSel = selected.has(e.id);
                     const isLast = editor.lastInputId === e.id;
                     const w = Math.max(6, x(e.duration) - 2);
+                    const showHandles = single?.id === e.id && !drag;
                     return (
                       <div
                         key={e.id}
                         data-event-id={e.id}
-                        className={`tl-block${e.kind === 'rest' ? ' is-rest' : ''}${isSel ? ' is-selected' : ''}${isLast ? ' is-last' : ''}`}
+                        className={`tl-block${e.kind === 'rest' ? ' is-rest' : ''}${isSel ? ' is-selected' : ''}${isLast ? ' is-last' : ''}${drag?.kind === 'move' && isSel ? ' is-dragging' : ''}`}
                         style={{ left: x(e.onset) + 1, width: w, background: bg, color: fg }}
-                        title={e.kind === 'note' ? formatPitch(e.pitch) : '休符'}
                       >
                         <span className="tl-block-name">{e.kind === 'note' ? formatPitch(e.pitch) : '休'}</span>
                         {isSel ? <span className="tl-block-dur">{durationLabel(e.duration)}</span> : null}
                         {lyricOf.has(e.id) ? <span className="tl-block-lyric">{lyricOf.get(e.id)}</span> : null}
                         {tieFrom.has(e.id) ? <span className="tl-tie" aria-label="タイ">‿</span> : null}
+                        {showHandles ? (
+                          <>
+                            <span className="tl-handle tl-handle-start" data-handle="start" data-id={e.id} aria-label="開始位置を伸縮" />
+                            <span className="tl-handle tl-handle-end" data-handle="end" data-id={e.id} aria-label="終わりを伸縮" />
+                            <span className="tl-handle tl-handle-split" data-handle="split" data-id={e.id} role="button" aria-label="ハサミ（横にドラッグして分割、タップで中央を分割）">
+                              ✂
+                            </span>
+                          </>
+                        ) : null}
                       </div>
                     );
                   })}
@@ -157,10 +367,34 @@ export function Timeline({ project, editor, pxPerQuarter, onTapBlank, onTapEvent
                       <div className="tl-cursor-ghost" style={{ width: x(writtenToRational(editor.inputDuration)) }} />
                     </div>
                   ) : null}
+                  {drag?.kind === 'split' && project.events[drag.id]?.laneId === lane.id
+                    ? (() => {
+                        const ev = project.events[drag.id]!;
+                        return (
+                          <div className="tl-cutline" style={{ left: x(drag.t) }}>
+                            <span className="tl-cut-label tl-cut-left">{durationLabel(sub(drag.t, ev.onset))}</span>
+                            <span className="tl-cut-label tl-cut-right">{durationLabel(sub(eventEnd(ev), drag.t))}</span>
+                          </div>
+                        );
+                      })()
+                    : null}
                 </div>
               </div>
             );
           })}
+          {ghosts.map((g, i) =>
+            g.laneIndex >= 0 && g.laneIndex < laneIds.length ? (
+              <div
+                key={i}
+                className={`tl-ghost${g.ok ? '' : ' is-bad'}`}
+                style={{ top: g.laneIndex * LANE_HEIGHT + 6, height: LANE_HEIGHT - 12, left: LABEL_WIDTH + g.left + 1, width: Math.max(6, g.width - 2) }}
+              >
+                {g.label ?? ''}
+              </div>
+            ) : null,
+          )}
+          {live ? <div className="tl-range" style={live} /> : null}
+          {playQ !== null ? <div className="tl-playhead" style={{ left: LABEL_WIDTH + playQ * pxPerQuarter }} /> : null}
         </div>
       </div>
     </div>

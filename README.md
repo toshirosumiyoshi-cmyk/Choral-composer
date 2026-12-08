@@ -9,45 +9,67 @@
 
 必要なもの：Node.js 20 以降（開発機は v26）、npm。
 
+Windows の PowerShell では `npm` の代わりに `npm.cmd` と打つ（実行ポリシーで npm.ps1 が止められるため）。
+
 ```powershell
-npm install
-npm run dev        # http://localhost:5173 （同じ LAN のタブレットからも開ける）
-npm test           # 単体・統合テスト（Vitest）
-npm run typecheck  # 型検査
-npm run build      # 本番ビルド（dist/）
+npm.cmd install
+npm.cmd run dev           # http://localhost:5173 （同じ LAN のタブレットからも開ける）
+npm.cmd test              # 単体・統合テスト（Vitest）。tests/output/ に検証用 MusicXML を生成
+npm.cmd run test:music21  # 公式 XSD による構文検証 ＋ music21 による内容照合（要 .venv）
+npm.cmd run typecheck     # 型検査
+npm.cmd run build         # 本番ビルド（dist/）
 ```
+
+Python 検証環境の作り方（初回のみ）：
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install music21 lxml
+```
+
+MusicXML 4.0 の XSD は `tests/musicxml/schema/` にローカル固定（W3C 公式リポジトリ v4.0 タグ）。
 
 > 作業フォルダが OneDrive 配下にあるため、`node_modules` の同期で重くなる場合は OneDrive の同期対象から外すか、フォルダを移動してください。
 
-## 現在の状態（Phase 1）
+## 現在の状態（Phase 2 ＋ 移動ド）
 
 | 機能 | 状態 |
 |---|---|
 | 有理数による時間計算・音高（綴り保持）・小節の導出・構造検証 | ✅ |
-| 編集コマンド：挿入、音高上書き、臨時記号（絶対設定）、オクターブ、削除（詰めない）、休符化、空欄→休符、分割、結合、タイ、伸縮 | ✅（ドメイン層） |
-| Undo/Redo（1操作 = 1トランザクション） | ✅ |
+| 編集コマンド：挿入、音高上書き、臨時記号、オクターブ、削除（詰めない）、休符化、空欄→休符、分割、結合、タイ、伸縮 | ✅ |
+| 範囲操作：移動（ID保持）、左右の伸縮、矩形の範囲選択、コピー/切取/貼付（新ID・関係を再マップ）、範囲削除 | ✅ |
+| Undo/Redo（1操作 = 1トランザクション。ドラッグは確定時に1回） | ✅ |
 | JSON 保存・読込（schemaVersion・検証つき）、IndexedDB 自動保存・スナップショット | ✅ |
-| タイムライン（SATB＋ピアノ2レーン、グリッド、小節線、選択・カーソル表示） | ✅ 試作 |
-| 横スクロール鍵盤（固定ド、派生音2段、臨時記号、休符、±8ve、声部ごとの表示位置記憶） | ✅ 試作 |
-| 旋律入力・四声縦入力・物理キーボード（A–J / W–U / Z X / Space / 矢印 / Ctrl+Z） | ✅ |
-| 単音試聴（簡易オシレーター） | ✅ |
-| ドラッグ移動・ハンドル伸縮・ハサミ操作・範囲選択・コピー/貼付 | ⏳ Phase 2 |
-| MusicXML 出力・全声部再生 | ⏳ Phase 2 |
-| 和音入力・移動ド・和声警告・連符・スラー・テキスト記法 | ⏳ Phase 3 |
-| 歌詞・AI連携・divisi・ピアノ重音/独立voice/伴奏パターン | ⏳ Phase 4 |
+| タイムライン：ブロックのドラッグ移動（衝突は赤、確定時に置換確認）、左右ハンドル、ハサミ（横ドラッグで切断線・両側の長さ表示） | ✅ |
+| 横スクロール鍵盤：固定ド／**移動ド**（長調・短調ラ基準／ド基準）、調号音の強調、声部ごとの表示位置記憶 | ✅ |
+| 調の変更（入力位置の小節から。既存の実音は変えない） | ✅ |
+| 旋律入力・四声縦入力・物理キーボード（A–J / W–I / Z X / Space / Enter 再生 / 矢印 / Ctrl+Z,C,X,V） | ✅ |
+| **MusicXML 4.0 出力**：SATB 各1パート＋ピアノ大譜表、テナー記号、小節またぎ・記譜不能長の自動タイ、明示タイ、スラー、歌詞（複数番・メリスマ）、重音、臨時記号の表示判定、全小節休符、調・拍子・テンポ・練習番号 | ✅ XSD・music21 で検証済み |
+| 全声部再生：任意位置から／範囲ループ／速度倍率／ミュート・ソロ／再生カーソル | ✅（簡易音色） |
+| スコアメーカー ZERO Platinum での読み込み確認（T17） | ⏳ 実機で要確認 |
+| 和音入力・和声警告・連符・スラーの UI・拍子変更・テキスト記法 | ⏳ Phase 3 |
+| 歌詞入力 UI・AI連携・divisi・ピアノ重音入力/独立voice/伴奏パターン | ⏳ Phase 4 |
 | 演奏記号・曲構造・五線譜プレビュー・PWA | ⏳ Phase 5 |
+
+### タブレットでの操作
+
+- 空欄をタップ → 入力位置。音名をタップで配置して前進。
+- 音をタップ → 選択（枠線）。選択中の音は **ドラッグで移動**、左右の青いハンドルで伸縮、上の ✂ を横にドラッグして分割（タップで中央を分割）。
+- 「▭ 範囲選択」を ON にすると、指でなぞって複数声部の矩形選択（OFF のときは指でスクロール）。マウスは空欄をドラッグするだけで範囲選択。
+- 各声部名の M / S でミュート・ソロ。
 
 ## 構成
 
 ```
 src/
-  domain/    純粋TSの音楽モデル（DOM 非依存）：rational, pitch, durations, measures, types, project, validate
-  commands/  編集コマンド（純粋関数）と Undo/Redo 履歴
-  editor/    入力コントローラ（カーソル・選択・入力モードの状態遷移）
+  domain/    純粋TSの音楽モデル（DOM 非依存）：rational, pitch, keys(調・移動ド), durations, measures, types, project, validate
+  commands/  編集コマンド（edit, range）と Undo/Redo 履歴
+  editor/    入力コントローラ（カーソル・選択・範囲・入力モード・移動ドの状態遷移）
+  musicxml/  MusicXML 4.0 出力（決定的な変換器）
   storage/   JSON 形式と IndexedDB 自動保存
-  playback/  試聴
+  playback/  再生スケジュール（純粋）と Web Audio プレーヤー、試聴
   ui/        React コンポーネント（Timeline, PitchPanel, App）
-tests/       Vitest（ドメイン・コマンド・入力コントローラ・保存）
+tests/       Vitest、fixtures/（朝の光）、music21/（Python 検証）、musicxml/schema/（公式 XSD）
 docs/        仕様レビュー、データモデル、状態遷移、テスト計画
 ```
 

@@ -5,3 +5,6 @@ dist/
 .vite/
 coverage/
 .claude/settings.local.json
+tests/output/
+.venv/
+__pycache__/

@@ -1,13 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createProject } from '../domain/project';
-import { rat, type Rational } from '../domain/rational';
-import type { Alter, Pitch } from '../domain/pitch';
-import type { Id, Project, WrittenDuration } from '../domain/types';
+import { rat, toNumber, type Rational } from '../domain/rational';
+import type { Pitch } from '../domain/pitch';
+import { keyNameJa } from '../domain/keys';
+import type { Id, KeySignature, Project, WrittenDuration } from '../domain/types';
 import { canRedo, canUndo } from '../commands/history';
 import * as S from '../editor/session';
 import { playPitches } from '../playback/audition';
+import { Player } from '../playback/player';
 import { loadCurrent, saveCurrent, saveSnapshot } from '../storage/autosave';
 import { deserializeProject, serializeProject } from '../storage/json';
+import { ExportError, exportMusicXml } from '../musicxml/export';
 import { Timeline } from './Timeline';
 import { PitchPanel } from './PitchPanel';
 import { mapKey } from './keyboard';
@@ -28,16 +31,39 @@ const GRIDS: { label: string; value: Rational }[] = [
   { label: '1/16', value: rat(1, 4) },
   { label: '1/32', value: rat(1, 8) },
 ];
+/** 調の選択肢（♭7〜♯7 × 長/短）。 */
+const KEYS: KeySignature[] = [];
+for (const mode of ['major', 'minor'] as const) for (let f = -7; f <= 7; f++) KEYS.push({ fifths: f, mode });
+
+function download(name: string, text: string, type: string) {
+  const blob = new Blob([text], { type });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
 
 export function App() {
   const [session, setSession] = useState<S.Session>(() => S.createSession(createProject({ piano: true })));
   const [message, setMessage] = useState('空欄をタップして、下の鍵盤で音を入力します');
   const [zoom, setZoom] = useState(64);
   const [panelCollapsed, setPanelCollapsed] = useState(false);
+  const [rangeMode, setRangeMode] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [playQ, setPlayQ] = useState<number | null>(null);
+  const [loop, setLoop] = useState(false);
+  const [speed, setSpeed] = useState(1);
+  const [muted, setMuted] = useState<Set<Id>>(new Set());
+  const [solo, setSolo] = useState<Set<Id>>(new Set());
   const ref = useRef(session);
   ref.current = session;
   const fileInput = useRef<HTMLInputElement>(null);
+  const player = useMemo(() => new Player(), []);
+  useEffect(() => {
+    player.onPosition(setPlayQ);
+    return () => player.stop();
+  }, [player]);
 
   const project = session.history.present;
   const editor = session.editor;
@@ -83,6 +109,53 @@ export function App() {
     return () => window.clearInterval(t);
   }, []);
 
+  // ---------------------------------------------------------------- 再生
+  const togglePlay = useCallback(() => {
+    if (player.isPlaying) {
+      player.stop();
+      return;
+    }
+    const s = ref.current;
+    const p = s.history.present;
+    const range = s.editor.range;
+    const sel = s.editor.selection.map((id) => p.events[id]).filter(Boolean);
+    let fromQ = 0;
+    let toQ: number | undefined;
+    if (range) {
+      fromQ = toNumber(range.start);
+      toQ = toNumber(range.end);
+    } else if (sel.length > 0) fromQ = Math.min(...sel.map((e) => toNumber(e!.onset)));
+    else if (s.editor.cursor) fromQ = toNumber(s.editor.cursor.time);
+    player.play({ project: p, fromQ, ...(toQ !== undefined ? { toQ } : {}), loop: loop && toQ !== undefined, speed, mix: { muted, solo } });
+    if (loop && toQ === undefined) setMessage('ループは範囲選択中のみ有効です');
+  }, [player, loop, speed, muted, solo]);
+
+  // ---------------------------------------------------------------- MusicXML
+  const exportXml = () => {
+    let fill = false;
+    try {
+      exportMusicXml(project, { fillBlanks: false });
+    } catch (e) {
+      if (!(e instanceof ExportError)) throw e;
+      const blanks = e.problems.filter((x) => x.code === 'blank');
+      const others = e.problems.filter((x) => x.code !== 'blank');
+      if (others.length > 0) {
+        setMessage(`出力できません：${others[0]!.message}`);
+        window.alert(others.map((x) => x.message).join('\n'));
+        return;
+      }
+      if (!window.confirm(`空欄が${blanks.length}箇所あります（例：${blanks[0]!.message}）。休符として出力しますか？`)) return;
+      fill = true;
+    }
+    try {
+      const r = exportMusicXml(project, { fillBlanks: fill });
+      download(`${project.metadata.title || 'score'}.musicxml`, r.xml, 'application/vnd.recordare.musicxml+xml');
+      setMessage(`MusicXML を書き出しました${r.filledBlanks ? `（空欄${r.filledBlanks}箇所を休符で補完）` : ''}${r.warnings.length ? ` / ${r.warnings.join(' / ')}` : ''}`);
+    } catch (e) {
+      setMessage(`出力できません：${(e as Error).message}`);
+    }
+  };
+
   // 物理キーボード
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -90,8 +163,10 @@ export function App() {
       if (!a) return;
       e.preventDefault();
       switch (a.kind) {
-        case 'pitch':
-          return run((s, f) => S.inputPitchClass(s, a.step, a.alter, f));
+        case 'degree':
+          return run((s, f) => S.inputDegree(s, a.degree, 0, f));
+        case 'derived':
+          return run((s, f) => S.inputDerived(s, a.gap, a.lower, f));
         case 'octave':
           return run((s, f) => S.applyOctave(s, a.delta, f));
         case 'rest':
@@ -104,28 +179,30 @@ export function App() {
           return run((s) => S.undo(s));
         case 'redo':
           return run((s) => S.redo(s));
+        case 'copy':
+          return run((s) => S.copySelection(s));
+        case 'cut':
+          return run((s) => S.cutSelection(s));
+        case 'paste':
+          return run((s, f) => S.paste(s, f));
+        case 'play':
+          return togglePlay();
         case 'escape':
           return run((s) => S.clearSelection(s));
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [run]);
+  }, [run, togglePlay]);
 
   const selectedNote = editor.selection.length === 1 ? project.events[editor.selection[0]!] : undefined;
   const lastNote = editor.lastInputId ? project.events[editor.lastInputId] : undefined;
   const activePitch: Pitch | null =
     selectedNote?.kind === 'note' ? selectedNote.pitch : lastNote?.kind === 'note' ? lastNote.pitch : null;
+  const ctxTime = S.contextTime(session);
+  const keySig = S.keyAt(project, ctxTime);
+  const scale = S.inputScale(session, ctxTime);
 
-  const exportJson = () => {
-    const blob = new Blob([serializeProject(project)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `${project.metadata.title || 'score'}.choral.json`;
-    a.click();
-    URL.revokeObjectURL(a.href);
-    setMessage('JSON を書き出しました');
-  };
   const importJson = async (file: File) => {
     try {
       const p = deserializeProject(await file.text());
@@ -145,13 +222,22 @@ export function App() {
     ref.current = s;
     setSession(s);
   };
+  const toggleSet = (set: Set<Id>, id: Id) => {
+    const n = new Set(set);
+    if (n.has(id)) n.delete(id);
+    else n.add(id);
+    return n;
+  };
 
   return (
     <div className="app">
       <header className="toolbar">
         <input className="title" value={project.metadata.title} onChange={(e) => setTitle(e.target.value)} aria-label="曲名" />
         <button type="button" className="tool" onClick={newProject}>新規</button>
-        <button type="button" className="tool" onClick={exportJson}>保存</button>
+        <button type="button" className="tool" onClick={() => {
+          download(`${project.metadata.title || 'score'}.choral.json`, serializeProject(project), 'application/json');
+          setMessage('JSON を書き出しました');
+        }}>保存</button>
         <button type="button" className="tool" onClick={() => fileInput.current?.click()}>開く</button>
         <input
           ref={fileInput}
@@ -164,19 +250,39 @@ export function App() {
             e.target.value = '';
           }}
         />
+        <button type="button" className="tool" onClick={exportXml}>XML出力</button>
         <span className="sep" />
-        <button type="button" className="tool" disabled={!canUndo(session.history)} onClick={() => run((s) => S.undo(s))}>
-          ↶ 戻す
-        </button>
-        <button type="button" className="tool" disabled={!canRedo(session.history)} onClick={() => run((s) => S.redo(s))}>
-          ↷ やり直す
-        </button>
+        <button type="button" className="tool" disabled={!canUndo(session.history)} onClick={() => run((s) => S.undo(s))}>↶ 戻す</button>
+        <button type="button" className="tool" disabled={!canRedo(session.history)} onClick={() => run((s) => S.redo(s))}>↷ やり直す</button>
         <span className="sep" />
+        <button type="button" className={`tool play${playQ !== null ? ' is-on' : ''}`} onClick={togglePlay} aria-label={playQ !== null ? '停止' : '再生'}>
+          {playQ !== null ? '■ 停止' : '▶ 再生'}
+        </button>
+        <label className="toggle">
+          <input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} />
+          ループ
+        </label>
+        <select value={speed} onChange={(e) => setSpeed(Number(e.target.value))} aria-label="再生速度">
+          {[0.5, 0.75, 1, 1.25, 1.5].map((v) => (
+            <option key={v} value={v}>×{v}</option>
+          ))}
+        </select>
+        <label className="lbl">
+          ♩=
+          <input
+            className="num"
+            type="number"
+            min={20}
+            max={400}
+            value={project.tempo}
+            onChange={(e) => run((s) => S.setProjectTempo(s, Number(e.target.value)))}
+            aria-label="テンポ"
+          />
+        </label>
         <label className="toggle">
           <input type="checkbox" checked={editor.audition} onChange={(e) => run((s) => S.setAudition(s, e.target.checked))} />
           試聴
         </label>
-        <span className="status-todo" title="Phase 2 で実装">再生・XML出力（準備中）</span>
       </header>
 
       <div className="toolbar toolbar-2">
@@ -234,25 +340,42 @@ export function App() {
           aria-label="編集グリッド"
         >
           {GRIDS.map((g, i) => (
-            <option key={g.label} value={i}>
-              {g.label}
-            </option>
+            <option key={g.label} value={i}>{g.label}</option>
           ))}
         </select>
         <span className="lbl">拡大</span>
         <button type="button" className="tool sm" onClick={() => setZoom((z) => Math.max(24, Math.round(z / 1.25)))}>－</button>
         <button type="button" className="tool sm" onClick={() => setZoom((z) => Math.min(320, Math.round(z * 1.25)))}>＋</button>
+        <span className="sep" />
+        <span className="lbl">調（この小節から）</span>
+        <select
+          value={KEYS.findIndex((k) => k.fifths === keySig.fifths && k.mode === keySig.mode)}
+          onChange={(e) => {
+            const k = KEYS[Number(e.target.value)]!;
+            run((s) => S.setKeyHere(s, k));
+          }}
+          aria-label="調"
+        >
+          {KEYS.map((k, i) => (
+            <option key={i} value={i}>{keyNameJa(k)}</option>
+          ))}
+        </select>
       </div>
 
       <div className="toolbar toolbar-3">
+        <button type="button" aria-pressed={rangeMode} className={`tool${rangeMode ? ' is-on' : ''}`} onClick={() => setRangeMode((v) => !v)}>
+          ▭ 範囲選択
+        </button>
+        <button type="button" className="tool" onClick={() => run((s) => S.copySelection(s))}>コピー</button>
+        <button type="button" className="tool" onClick={() => run((s) => S.cutSelection(s))}>切取</button>
+        <button type="button" className="tool" disabled={!editor.clipboard} onClick={() => run((s, f) => S.paste(s, f))}>貼付</button>
+        <span className="sep" />
         <button type="button" className="tool" onClick={() => run((s) => S.splitSelection(s))}>✂ 分割</button>
         <button type="button" className="tool" onClick={() => run((s, f) => S.mergeWithNext(s, f))}>結合</button>
         <button type="button" className="tool" onClick={() => run((s) => S.tieWithNext(s))}>タイ</button>
         <button type="button" className="tool" onClick={() => run((s) => S.fillSelectionLaneWithRests(s))}>空欄→休符</button>
         <button type="button" className="tool danger" onClick={() => run((s) => S.deleteSelection(s))}>削除</button>
-        <span className="message" role="status" aria-live="polite">
-          {message}
-        </span>
+        <span className="message" role="status" aria-live="polite">{message}</span>
       </div>
 
       <main className="main">
@@ -260,21 +383,38 @@ export function App() {
           project={project}
           editor={editor}
           pxPerQuarter={zoom}
-          onTapBlank={(laneId: Id, t: Rational) => run((s) => S.tapBlank(s, laneId, t))}
-          onTapEvent={(id: Id, additive: boolean) => run((s) => S.tapEvent(s, id, additive))}
+          rangeMode={rangeMode}
+          playQ={playQ}
+          muted={muted}
+          solo={solo}
+          onTapBlank={(laneId, t) => run((s) => S.tapBlank(s, laneId, t))}
+          onTapEvent={(id, additive) => run((s) => S.tapEvent(s, id, additive))}
+          onMove={(dT, dL) => run((s, f) => S.moveSelection(s, dT, dL, f))}
+          onResize={(id, edge, t) => run((s) => S.resizeSelected(s, id, edge, t))}
+          onSplit={(id, t) => run((s) => S.splitAt(s, id, t))}
+          onSplitMiddle={() => run((s) => S.splitSelection(s))}
+          onRange={(la, ta, lb, tb) => run((s) => S.setRange(s, S.rangeFrom(s, la, ta, lb, tb)))}
+          onToggleMute={(id) => setMuted((m) => toggleSet(m, id))}
+          onToggleSolo={(id) => setSolo((m) => toggleSet(m, id))}
         />
       </main>
 
       <PitchPanel
         lanes={project.lanes}
         targetLaneId={editor.targetLaneId}
+        scale={scale}
+        solfege={editor.solfege}
+        minorBase={editor.minorBase}
+        keySig={keySig}
         focusPitch={selectedNote?.kind === 'note' ? selectedNote.pitch : null}
         activePitch={activePitch}
         onPitch={(p) => run((s, f) => S.inputPitch(s, p, f))}
-        onAlter={(a: Alter) => run((s, f) => S.applyAlter(s, a, f))}
+        onAccidental={(d) => run((s, f) => S.applyAccidentalButton(s, d, f))}
         onRest={() => run((s) => S.inputRest(s))}
         onOctave={(d) => run((s, f) => S.applyOctave(s, d, f))}
         onLane={(id) => run((s) => S.setTargetLane(s, id))}
+        onSolfege={(v) => run((s) => S.setSolfege(s, v))}
+        onMinorBase={(v) => run((s) => S.setMinorBase(s, v))}
         collapsed={panelCollapsed}
         onToggle={() => setPanelCollapsed((c) => !c)}
       />

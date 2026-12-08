@@ -6,7 +6,7 @@ import { computeMeasures, totalLength } from '../domain/measures';
 import { eventEnd, eventsOverlapping, laneEvents, newId } from '../domain/project';
 import { add, eq, gt, isPositive, le, lt, sub, ZERO, type Rational } from '../domain/rational';
 import { pitchEquals, transposeOctave, withAlter, type Alter, type Pitch } from '../domain/pitch';
-import type { Id, MeasureDef, MusicEvent, NoteEvent, Project, RestEvent } from '../domain/types';
+import type { Id, KeySignature, MeasureDef, MusicEvent, NoteEvent, Project, RestEvent } from '../domain/types';
 import { fail, type CommandResult } from './result';
 
 // ---------------------------------------------------------------- helpers
@@ -58,6 +58,8 @@ export interface InsertSpec {
   /** 省略時は休符。 */
   pitch?: Pitch;
   id?: Id;
+  /** ピアノ重音：同じグループ・同時刻・同音価の音符とは重なってよい。 */
+  chordGroupId?: Id;
 }
 
 /** 空欄にイベントを置く。既存イベントと重なる場合は失敗（無断で上書きしない）。曲末を越えれば小節を追加。 */
@@ -66,12 +68,30 @@ export function insertEvent(p: Project, spec: InsertSpec): CommandResult<{ id: I
   if (lt(spec.onset, ZERO)) return fail('onset', '開始位置が負です');
   if (!isPositive(spec.duration)) return fail('duration', '長さが0以下です');
   const end = add(spec.onset, spec.duration);
-  const hit = eventsOverlapping(p, spec.laneId, spec.onset, end);
+  const hit = eventsOverlapping(p, spec.laneId, spec.onset, end).filter(
+    (e) =>
+      !(
+        spec.pitch &&
+        spec.chordGroupId &&
+        e.kind === 'note' &&
+        e.chordGroupId === spec.chordGroupId &&
+        eq(e.onset, spec.onset) &&
+        eq(e.duration, spec.duration)
+      ),
+  );
   if (hit.length > 0) return fail('occupied', '置く場所に既存の音・休符があります');
   const id = spec.id ?? newId(spec.pitch ? 'n' : 'r');
   if (p.events[id]) return fail('id', `IDが重複しています: ${id}`);
   const ev: MusicEvent = spec.pitch
-    ? { id, laneId: spec.laneId, onset: spec.onset, duration: spec.duration, kind: 'note', pitch: spec.pitch }
+    ? {
+        id,
+        laneId: spec.laneId,
+        onset: spec.onset,
+        duration: spec.duration,
+        kind: 'note',
+        pitch: spec.pitch,
+        ...(spec.chordGroupId ? { chordGroupId: spec.chordGroupId } : {}),
+      }
     : { id, laneId: spec.laneId, onset: spec.onset, duration: spec.duration, kind: 'rest' };
   const grown = ensureLength(p, end);
   return { ok: true, project: withEvents(grown, { ...grown.events, [id]: ev }), id };
@@ -292,6 +312,35 @@ export function resizeEvent(p: Project, id: Id, duration: Rational): CommandResu
     },
     ...(removedTies.length > 0 ? { notes: ['長さの変更でタイを解除しました'] } : {}),
   };
+}
+
+// ---------------------------------------------------------------- measures
+
+/** 第 n 小節（1始まり）から調号を変える。入力済みの実音は変えない。 */
+export function setKeyFrom(p: Project, measureNumber: number, key: KeySignature): CommandResult {
+  const i = measureNumber - 1;
+  if (i < 0 || i >= p.measures.length) return fail('measure', '小節がありません');
+  const ms = computeMeasures(p);
+  const prev = i > 0 ? ms[i - 1]!.key : undefined;
+  const defs = [...p.measures];
+  const same = prev && prev.fifths === key.fifths && prev.mode === key.mode;
+  const { key: _k, ...rest } = defs[i]!;
+  void _k;
+  defs[i] = same ? rest : { ...rest, key };
+  // 次の小節が明示的に同じ調なら冗長なので外す
+  const next = defs[i + 1];
+  if (next?.key && next.key.fifths === key.fifths && next.key.mode === key.mode) {
+    const { key: _n, ...nrest } = next;
+    void _n;
+    defs[i + 1] = nrest;
+  }
+  return { ok: true, project: { ...p, measures: defs } };
+}
+
+/** 初期テンポ（四分音符BPM）。 */
+export function setTempo(p: Project, bpm: number): CommandResult {
+  if (!Number.isFinite(bpm) || bpm < 20 || bpm > 400) return fail('tempo', 'テンポは 20〜400 の範囲で指定してください');
+  return { ok: true, project: { ...p, tempo: Math.round(bpm) } };
 }
 
 // ---------------------------------------------------------------- queries used by editor

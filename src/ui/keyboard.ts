@@ -1,27 +1,27 @@
 /**
  * 物理キーボードの初期配列（仕様 §3.5）。e.code を使い、配列・IME の影響を受けにくくする。
+ *
+ * A S D F G H J = 階名 1〜7（固定ドではド〜シ）
+ * W E R T Y U I = 隣り合う階名の間（黒鍵位置）。Shift で下側の音のフラット表記。
+ *   固定ドでは R（ミ–ファ）と I（シ–ド）は半音なので無効。移動ド・ド基準短調では位置が変わる。
  */
-import type { Alter, Step } from '../domain/pitch';
-
 export type KeyAction =
-  | { kind: 'pitch'; step: Step; alter: Alter }
+  | { kind: 'degree'; degree: number }
+  | { kind: 'derived'; gap: number; lower: boolean }
   | { kind: 'octave'; delta: number }
   | { kind: 'rest' }
   | { kind: 'delete' }
   | { kind: 'move'; dir: 'left' | 'right' | 'up' | 'down' }
   | { kind: 'undo' }
   | { kind: 'redo' }
+  | { kind: 'copy' }
+  | { kind: 'cut' }
+  | { kind: 'paste' }
+  | { kind: 'play' }
   | { kind: 'escape' };
 
-const NATURALS: Record<string, Step> = { KeyA: 'C', KeyS: 'D', KeyD: 'E', KeyF: 'F', KeyG: 'G', KeyH: 'A', KeyJ: 'B' };
-/** 黒鍵位置：シャープ表記 / Shift でフラット表記。 */
-const DERIVED: Record<string, [Step, Step]> = {
-  KeyW: ['C', 'D'],
-  KeyE: ['D', 'E'],
-  KeyT: ['F', 'G'],
-  KeyY: ['G', 'A'],
-  KeyU: ['A', 'B'],
-};
+const DEGREE_KEYS = ['KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyG', 'KeyH', 'KeyJ'];
+const GAP_KEYS = ['KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyY', 'KeyU', 'KeyI'];
 
 /** 音符を入力してはいけない場所（文字入力欄・IME変換中）。 */
 export function isTypingTarget(e: KeyboardEvent): boolean {
@@ -36,17 +36,28 @@ export function mapKey(e: KeyboardEvent): KeyAction | null {
   if (isTypingTarget(e)) return null;
   const mod = e.ctrlKey || e.metaKey;
   if (mod) {
-    if (e.code === 'KeyZ') return e.shiftKey ? { kind: 'redo' } : { kind: 'undo' };
-    if (e.code === 'KeyY') return { kind: 'redo' };
+    if (e.altKey) return null;
+    switch (e.code) {
+      case 'KeyZ':
+        return e.shiftKey ? { kind: 'redo' } : { kind: 'undo' };
+      case 'KeyY':
+        return { kind: 'redo' };
+      case 'KeyC':
+        return { kind: 'copy' };
+      case 'KeyX':
+        return { kind: 'cut' };
+      case 'KeyV':
+        return { kind: 'paste' };
+    }
     return null; // ブラウザ既定のショートカットは奪わない
   }
   if (e.altKey) return null;
   // 長押しの自動リピートは既定で無効
   if (e.repeat) return null;
-  const n = NATURALS[e.code];
-  if (n && !e.shiftKey) return { kind: 'pitch', step: n, alter: 0 };
-  const d = DERIVED[e.code];
-  if (d) return e.shiftKey ? { kind: 'pitch', step: d[1], alter: -1 } : { kind: 'pitch', step: d[0], alter: 1 };
+  const d = DEGREE_KEYS.indexOf(e.code);
+  if (d >= 0 && !e.shiftKey) return { kind: 'degree', degree: d };
+  const g = GAP_KEYS.indexOf(e.code);
+  if (g >= 0) return { kind: 'derived', gap: g, lower: e.shiftKey };
   switch (e.code) {
     case 'KeyZ':
       return { kind: 'octave', delta: -1 };
@@ -54,6 +65,8 @@ export function mapKey(e: KeyboardEvent): KeyAction | null {
       return { kind: 'octave', delta: 1 };
     case 'Space':
       return { kind: 'rest' };
+    case 'Enter':
+      return { kind: 'play' };
     case 'Delete':
     case 'Backspace':
       return { kind: 'delete' };

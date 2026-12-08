@@ -15,14 +15,26 @@ import {
   mergeEvents,
   addTie,
   toRest,
+  setKeyFrom,
+  setTempo,
+  resizeEvent,
 } from '../commands/edit';
+import { copyRange, eventsInRange, moveEvents, pasteClip, resizeStart, type Clip, type Range } from '../commands/range';
 import type { CommandResult } from '../commands/result';
 import { writtenToRational } from '../domain/durations';
-import { computeMeasures, totalLength } from '../domain/measures';
+import { computeMeasures, measureAt, totalLength } from '../domain/measures';
+import {
+  degreeOfStep,
+  isWholeStepAfter,
+  movableScale,
+  resolveDegree,
+  type MinorBase,
+  type MovableScale,
+} from '../domain/keys';
 import { eventEnd, getLane, laneEvents } from '../domain/project';
-import { add, floorTo, gt, le, lt, max, mul, rat, sub, ZERO, type Rational } from '../domain/rational';
+import { add, eq, floorTo, gt, le, lt, max, mul, rat, sub, ZERO, type Rational } from '../domain/rational';
 import { nearestPitch, type Alter, type Pitch, type Step } from '../domain/pitch';
-import type { Id, NoteEvent, Project, WrittenDuration } from '../domain/types';
+import type { Id, KeySignature, MusicEvent, NoteEvent, Project, WrittenDuration } from '../domain/types';
 
 export type InputMode = 'melody' | 'satb';
 
@@ -49,6 +61,14 @@ export interface EditorState {
   readonly satbOrder: readonly Id[];
   /** 単音入力時の試聴。 */
   readonly audition: boolean;
+  /** 固定ド / 移動ド（表示と今後の入力のみに影響。既存の実音は変えない）。 */
+  readonly solfege: 'fixed' | 'movable';
+  /** 移動ドの短調：ラ基準（平行長調のド）/ ド基準（主音＝ド）。 */
+  readonly minorBase: MinorBase;
+  /** 矩形の範囲選択（複数声部×時間）。selection はその中のイベント。 */
+  readonly range: Range | null;
+  /** アプリ内クリップボード。 */
+  readonly clipboard: Clip | null;
 }
 
 export interface Session {
@@ -80,21 +100,208 @@ export function createSession(project: Project): Session {
       targetLaneId: first,
       satbOrder: project.lanes.filter((l) => ['S', 'A', 'T', 'B'].includes(l.id)).map((l) => l.id),
       audition: true,
+      solfege: 'fixed',
+      minorBase: 'la',
+      range: null,
+      clipboard: null,
     },
   };
 }
 
+// ---------------------------------------------------------------- 範囲選択・移動・伸縮・クリップボード
+
+/** 2点（レーン・時刻）から範囲を作る。時刻はグリッドに吸着（終端は切り上げ）。 */
+export function rangeFrom(s: Session, laneA: Id, tA: Rational, laneB: Id, tB: Rational): Range {
+  const order = project(s).lanes.map((l) => l.id);
+  const [i, j] = [order.indexOf(laneA), order.indexOf(laneB)].sort((a, b) => a - b) as [number, number];
+  const g = s.editor.grid;
+  const lo = lt(tA, tB) ? tA : tB;
+  const hi = lt(tA, tB) ? tB : tA;
+  const start = floorTo(lo, g);
+  const fl = floorTo(hi, g);
+  let end = eq(fl, hi) ? hi : add(fl, g); // 終端は切り上げ
+  if (le(end, start)) end = add(start, g);
+  return { laneIds: order.slice(i, j + 1), start, end };
+}
+
+export function setRange(s: Session, range: Range | null): ActionResult {
+  if (!range) return { session: withEditor(s, { range: null, selection: [] }) };
+  const ids = eventsInRange(project(s), range).map((e) => e.id);
+  return {
+    session: withEditor(s, { range, selection: ids, cursor: null, lastInputId: null, targetLaneId: range.laneIds[0] ?? s.editor.targetLaneId }),
+    message: `${range.laneIds.length}声部・${ids.length}個を選択`,
+  };
+}
+
+/** 現在の選択を覆う範囲（明示の範囲がなければ選択音から作る）。 */
+function selectionRange(s: Session): Range | null {
+  if (s.editor.range) return s.editor.range;
+  const p = project(s);
+  const evs = s.editor.selection.map((id) => p.events[id]).filter((e): e is MusicEvent => !!e);
+  if (evs.length === 0) return null;
+  const order = p.lanes.map((l) => l.id);
+  const idx = evs.map((e) => order.indexOf(e.laneId));
+  const start = evs.reduce((m, e) => (lt(e.onset, m) ? e.onset : m), evs[0]!.onset);
+  const end = evs.reduce((m, e) => (gt(eventEnd(e), m) ? eventEnd(e) : m), eventEnd(evs[0]!));
+  return { laneIds: order.slice(Math.min(...idx), Math.max(...idx) + 1), start, end };
+}
+
+/** 選択の移動（ドラッグ確定時に1回だけ呼ぶ＝1トランザクション）。 */
+export function moveSelection(s: Session, deltaT: Rational, laneDelta: number, force = false): ActionResult {
+  const ids = [...s.editor.selection];
+  if (ids.length === 0) return { session: s, message: '移動する音を選んでください' };
+  const r = moveEvents(project(s), ids, deltaT, laneDelta, { replace: force });
+  if (!r.ok) {
+    if (r.error.code === 'collision') return { session: s, confirm: `${r.error.message}。置き換えますか？` };
+    return { session: s, message: r.error.message };
+  }
+  const order = project(s).lanes.map((l) => l.id);
+  const range = s.editor.range
+    ? {
+        laneIds: s.editor.range.laneIds.map((l) => order[order.indexOf(l) + laneDelta]!).filter(Boolean),
+        start: add(s.editor.range.start, deltaT),
+        end: add(s.editor.range.end, deltaT),
+      }
+    : null;
+  const first = r.project.events[ids[0]!];
+  return applyCommand(s, r, { range, ...(first ? { targetLaneId: first.laneId } : {}) });
+}
+
+/** ハンドルによる伸縮。edge='end' は終端、'start' は開始位置（終端固定）。 */
+export function resizeSelected(s: Session, id: Id, edge: 'start' | 'end', time: Rational): ActionResult {
+  const p = project(s);
+  const e = p.events[id];
+  if (!e) return { session: s };
+  if (edge === 'end') {
+    const d = sub(time, e.onset);
+    if (!gt(d, ZERO)) return { session: s, message: '長さが0以下になります' };
+    return applyCommand(s, resizeEvent(p, id, d));
+  }
+  return applyCommand(s, resizeStart(p, id, time));
+}
+
+/** ハサミ：指定時刻で分割。 */
+export function splitAt(s: Session, id: Id, time: Rational): ActionResult {
+  const r = splitEvent(project(s), id, time);
+  return r.ok ? applyCommand(s, r, { selection: [r.firstId], range: null }) : { session: s, message: r.error.message };
+}
+
+export function copySelection(s: Session): ActionResult {
+  const r = selectionRange(s);
+  if (!r) return { session: s, message: 'コピーする範囲・音を選んでください' };
+  const clip = copyRange(project(s), r);
+  return {
+    session: withEditor(s, { clipboard: clip }),
+    message: `${clip.events.length}個をコピー${clip.cut > 0 ? `（範囲外とのタイ・スラー${clip.cut}個は切断）` : ''}`,
+  };
+}
+
+export function cutSelection(s: Session): ActionResult {
+  const c = copySelection(s);
+  if (!c.session.editor.clipboard || c.session === s) return c;
+  const d = deleteSelection(c.session);
+  return { ...d, message: c.message?.replace('コピー', '切り取り') };
+}
+
+/** 貼付：カーソル位置に左上を合わせる。カーソルがなければ選択範囲の直後（連続貼付で並べられる）。 */
+export function paste(s: Session, force = false): ActionResult {
+  const clip = s.editor.clipboard;
+  if (!clip) return { session: s, message: 'クリップボードが空です' };
+  const range = selectionRange(s);
+  const at = s.editor.cursor ?? (range ? { laneId: range.laneIds[0]!, time: range.end } : null);
+  if (!at) return { session: s, message: '貼り付ける位置（空欄）をタップしてください' };
+  const r = pasteClip(project(s), clip, at.laneId, at.time, { replace: force });
+  if (!r.ok) {
+    if (r.error.code === 'collision') return { session: s, confirm: `${r.error.message}。置き換えますか？` };
+    return { session: s, message: r.error.message };
+  }
+  const order = project(s).lanes.map((l) => l.id);
+  const top = order.indexOf(at.laneId);
+  return applyCommand(s, r, {
+    selection: r.ids,
+    range: { laneIds: order.slice(top, top + clip.laneCount), start: at.time, end: add(at.time, clip.length) },
+    cursor: null,
+    lastInputId: null,
+  });
+}
+
+// ---------------------------------------------------------------- 調・移動ド
+
+/** 固定ドはハ長調の「移動ド」と同じ扱いにできる（alter は絶対値）。 */
+export const FIXED_SCALE: MovableScale = { tonicStep: 'C', tonicAlter: 0, offsets: [0, 0, 0, 0, 0, 0, 0], majorFifths: 0 };
+
+/** 入力の基準時刻（選択音 > カーソル > 0）。 */
+export function contextTime(s: Session): Rational {
+  const p = project(s);
+  const sel = s.editor.selection[0] ? p.events[s.editor.selection[0]] : undefined;
+  return sel?.onset ?? s.editor.cursor?.time ?? ZERO;
+}
+
+export function keyAt(p: Project, t: Rational): KeySignature {
+  const ms = computeMeasures(p);
+  return (measureAt(ms, t) ?? ms[ms.length - 1]!).key;
+}
+
+/** 鍵盤・物理キーの音階（固定ドならハ長調）。 */
+export function inputScale(s: Session, t: Rational = contextTime(s)): MovableScale {
+  if (s.editor.solfege === 'fixed') return FIXED_SCALE;
+  return movableScale(keyAt(project(s), t), s.editor.minorBase);
+}
+
+/**
+ * 物理キーボード：階名（0..6）＋補正。固定ドではハ長調として解決される。
+ * 最寄りの音高規則はそのまま。
+ */
+export function inputDegree(s: Session, degree: number, delta: number, force = false): ActionResult {
+  const r = resolveDegree(inputScale(s), degree, delta);
+  if (!r) return { session: s, message: 'その音は臨時記号の範囲（±2）を超えます' };
+  return inputPitchClass(s, r.step, r.alter, force);
+}
+
+/** 物理キーボードの派生音キー：階名 gap と gap+1 の間（全音のときだけ有効）。 */
+export function inputDerived(s: Session, gap: number, lower: boolean, force = false): ActionResult {
+  const scale = inputScale(s);
+  if (!isWholeStepAfter(scale, gap)) return { session: s, message: 'その位置に派生音はありません（半音の間）' };
+  return lower ? inputDegree(s, gap + 1, -1, force) : inputDegree(s, gap, 1, force);
+}
+
+/** 入力位置を含む小節から調を変える（既存の実音は変えない）。 */
+export function setKeyHere(s: Session, key: KeySignature): ActionResult {
+  const p = project(s);
+  const ms = computeMeasures(p);
+  const m = measureAt(ms, contextTime(s)) ?? ms[ms.length - 1]!;
+  const r = applyCommand(s, setKeyFrom(p, m.number, key));
+  return r.message || r.confirm ? r : { ...r, message: `第${m.number}小節から調を変更しました（入力済みの音は変わりません）` };
+}
+
+export function setProjectTempo(s: Session, bpm: number): ActionResult {
+  return applyCommand(s, setTempo(project(s), bpm));
+}
+
+export function setSolfege(s: Session, solfege: 'fixed' | 'movable'): ActionResult {
+  return { session: withEditor(s, { solfege }) };
+}
+export function setMinorBase(s: Session, minorBase: MinorBase): ActionResult {
+  return { session: withEditor(s, { minorBase }) };
+}
+
 const project = (s: Session) => s.history.present;
 
+/** 選択を変える操作は、明示しない限り範囲選択を解除する。 */
+function patchEditor(e: EditorState, patch: Partial<EditorState>): EditorState {
+  const range = 'range' in patch ? (patch.range ?? null) : 'selection' in patch ? null : e.range;
+  return { ...e, ...patch, range };
+}
+
 function withEditor(s: Session, patch: Partial<EditorState>): Session {
-  return { ...s, editor: { ...s.editor, ...patch } };
+  return { ...s, editor: patchEditor(s.editor, patch) };
 }
 
 function applyCommand(s: Session, r: CommandResult, editorPatch: Partial<EditorState> = {}): ActionResult {
   if (!r.ok) {
     return r.error.needsConfirmation ? { session: s, confirm: r.error.message } : { session: s, message: r.error.message };
   }
-  const next: Session = { history: commit(s.history, r.project), editor: { ...s.editor, ...editorPatch } };
+  const next: Session = { history: commit(s.history, r.project), editor: patchEditor(s.editor, editorPatch) };
   return { session: next, ...(r.notes?.length ? { message: r.notes.join(' / ') } : {}) };
 }
 
@@ -169,11 +376,42 @@ export function inputRest(s: Session): ActionResult {
   return applyCommand(s, r, { cursor: nextCursor, lastInputId: null, targetLaneId: nextCursor.laneId });
 }
 
+/** 固定ド：alter を絶対値で設定。 */
 export function applyAlter(s: Session, alter: Alter, force = false): ActionResult {
   const ids = pitchTargets(s);
   if (ids.length === 0) return { session: s, message: '臨時記号を付ける音がありません' };
   const r = applyCommand(s, setAlter(project(s), ids, alter, { breakTies: force }));
   return withSound(r, ids);
+}
+
+/**
+ * 臨時記号ボタン。固定ドでは絶対値、移動ドでは「階名に対応する音階音」からの ±半音として解釈する。
+ * delta = -2..2（0 は補正なし＝音階音に戻す）。
+ */
+export function applyAccidentalButton(s: Session, delta: number, force = false): ActionResult {
+  if (s.editor.solfege === 'fixed') return applyAlter(s, delta as Alter, force);
+  const ids = pitchTargets(s);
+  if (ids.length === 0) return { session: s, message: '臨時記号を付ける音がありません' };
+  const p = project(s);
+  const updates = new Map<Id, Pitch>();
+  for (const id of ids) {
+    const e = p.events[id];
+    if (!e || e.kind !== 'note') continue;
+    const scale = movableScale(keyAt(p, e.onset), s.editor.minorBase);
+    const r = resolveDegree(scale, degreeOfStep(scale, e.pitch.step), delta);
+    if (!r) return { session: s, message: 'その音は臨時記号の範囲（±2）を超えます' };
+    updates.set(id, { ...e.pitch, alter: r.alter });
+  }
+  let proj = p;
+  for (const [id, pitch] of updates) {
+    const r = replacePitch(proj, id, pitch, { breakTies: true });
+    if (!r.ok) return { session: s, message: r.error.message };
+    proj = r.project;
+  }
+  // タイ解除の確認は一括で
+  const removed = p.ties.length - proj.ties.length;
+  if (removed > 0 && !force) return { session: s, confirm: '音高の変更でタイが成り立たなくなります。タイを解除しますか？' };
+  return withSound(applyCommand(s, { ok: true, project: proj }), ids);
 }
 
 export function applyOctave(s: Session, delta: number, force = false): ActionResult {
